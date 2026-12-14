@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Nexus Maze — Infinite Raycast Tank Labyrinth</title>
+  <meta name="description" content="Nexus Maze — Infinite procedural pixel-art tank labyrinth in the Nexus Tank style with real-time raycast vision, 4x4 Bayer-dithered lighting, Voronoi destruction, and 3 distinct hostile units." />
+  <meta name="theme-color" content="#141019" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css?v=1" />
+</head>
+<body class="is-menu">
+  <div class="app-shell">
+    <!-- Stone & Warm Amber Fortress Sidebar (shown during combat) -->
+    <aside class="sidebar" aria-label="Maze Telemetry HUD">
+      <header class="sb-brand">
+        <div class="sb-title-row">
+          <span class="sb-crystal" aria-hidden="true"></span>
+          <div>
+            <h1 class="sb-title">Nexus Maze</h1>
+            <div class="sb-sub">Infinite Labyrinth</div>
+          </div>
+          <a class="sb-llc-link" href="https://landrcy.github.io/" title="Back to LLC">LLC</a>
+        </div>
+      </header>
+
+      <!-- Live Raycast-Discovered Radar Minimap -->
+      <section class="sb-panel sb-map-panel">
+        <div class="sb-row">
+          <span class="sb-label">Raycast Radar</span>
+          <span id="hudSector" class="sb-muted mono">SECTOR 0,0</span>
+        </div>
+        <div class="minimap-frame">
+          <canvas id="minimap" width="180" height="120" aria-label="Explored maze minimap"></canvas>
+        </div>
+      </section>
+
+      <!-- Player Hull HP & Dash -->
+      <section class="sb-panel">
+        <div class="sb-row">
+          <span class="sb-label">Hull Armor</span>
+          <strong id="hudHp" class="sb-cyan mono">100 / 100</strong>
+        </div>
+        <div class="meter">
+          <div id="hudHpFill" class="meter-fill fill-cyan" style="width:100%"></div>
+        </div>
+        <div class="sb-row sb-tight">
+          <span class="sb-label">Dash [Shift]</span>
+          <div class="meter meter-mini">
+            <div id="hudDashFill" class="meter-fill fill-green" style="width:100%"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Depth & Score Telemetry -->
+      <section class="sb-panel">
+        <div class="stat-grid mono">
+          <span>SCORE <b id="hudScore" class="sb-gold">0</b></span>
+          <span>BEST <b id="hudBest">0</b></span>
+          <span>DEPTH <b id="hudDepth">0m</b></span>
+          <span>TILES <b id="hudTiles">0</b></span>
+        </div>
+      </section>
+
+      <!-- 3 Hostile Units Kill Counter -->
+      <section class="sb-panel sb-units-panel">
+        <div class="sb-label sb-mb">Hostiles Destroyed</div>
+        <div class="unit-ledger">
+          <div class="unit-row">
+            <canvas id="iconTank" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-name">Enemy Tank</span>
+            <strong id="hudKillsTank" class="unit-count mono">0</strong>
+          </div>
+          <div class="unit-row">
+            <canvas id="iconTnt" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-name">TNT Walker</span>
+            <strong id="hudKillsTnt" class="unit-count mono">0</strong>
+          </div>
+          <div class="unit-row">
+            <canvas id="iconSpider" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-name">Stalker Spider</span>
+            <strong id="hudKillsSpider" class="unit-count mono">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <footer class="sb-footer">
+        <div class="vol-box">
+          <label for="volumeSlider" class="sb-label">Volume</label>
+          <input id="volumeSlider" class="vol-slider" type="range" min="0" max="100" value="85" aria-label="Sound Volume" />
+          <span id="volumeVal" class="vol-val mono">85%</span>
+        </div>
+
+        <div class="sb-tool-grid">
+          <button id="btnLamp" type="button" class="btn">Dusk [K]</button>
+          <button id="btnMute" type="button" class="btn">SFX On [M]</button>
+          <button id="btnPause" type="button" class="btn">Pause [P]</button>
+          <button id="btnNewMaze" type="button" class="btn btn-amber">New Seed [R]</button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- Main Crisp 4:3 Pixel-Art Viewport -->
+    <main class="stage-wrap">
+      <div class="canvas-frame">
+        <canvas id="stage" width="480" height="360" aria-label="Nexus Maze raycast labyrinth viewport"></canvas>
+
+        <!-- Pause Overlay -->
+        <section id="pauseModal" class="overlay" hidden aria-label="Paused">
+          <div class="modal-sheet modal-compact">
+            <h2>Paused</h2>
+            <div class="vol-box vol-box-modal">
+              <label for="pauseVolumeSlider" class="sb-label">Volume</label>
+              <input id="pauseVolumeSlider" class="vol-slider" type="range" min="0" max="100" value="85" aria-label="Sound Volume" />
+              <span id="pauseVolumeVal" class="vol-val mono">85%</span>
+            </div>
+            <div class="modal-actions">
+              <button id="btnResume" type="button" class="btn btn-primary">Resume [P]</button>
+              <button id="btnPauseRestart" type="button" class="btn btn-amber">New Maze</button>
+              <button id="btnPauseMenu" type="button" class="btn">Title Screen</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Game Over Overlay -->
+        <section id="gameoverModal" class="overlay" hidden aria-label="Tank Destroyed">
+          <div class="modal-sheet modal-compact">
+            <div class="go-kicker">Hull Breached</div>
+            <h2 id="goScore" class="go-wave">Score 0</h2>
+            <div class="go-stats mono">
+              <div><span>Depth</span><strong id="goDepth">0m</strong></div>
+              <div><span>Kills</span><strong id="goKills" class="sb-gold">0</strong></div>
+              <div><span>Best</span><strong id="goBest" class="sb-cyan">0</strong></div>
+            </div>
+            <div class="go-breakdown mono" id="goBreakdown"></div>
+            <div class="modal-actions">
+              <button id="btnRetry" type="button" class="btn btn-primary">Deploy Again</button>
+              <button id="btnGoMenu" type="button" class="btn">Title Screen</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Official Full-Screen Title Screen (Nexus Tank Fortress Style) -->
+  <section id="titleOverlay" class="title-screen" aria-label="Nexus Maze Title Screen">
+    <div class="title-frame-corners" aria-hidden="true">
+      <span class="tc tl"></span>
+      <span class="tc tr"></span>
+      <span class="tc bl"></span>
+      <span class="tc br"></span>
+    </div>
+
+    <div class="title-stage">
+      <!-- Left Animated Armor & Tank Decal Plaque -->
+      <aside class="title-decal-panel left" aria-hidden="true">
+        <div class="decal-header mono">ARMORED UNIT // MK-IV</div>
+        <canvas id="titleDecalLeft" width="140" height="220"></canvas>
+        <div class="decal-footer mono">RAYCAST OPTICS</div>
+      </aside>
+
+      <!-- Center Official Emblem & Command Menu -->
+      <div class="title-center">
+        <div class="title-crest-bars" aria-hidden="true">
+          <span class="crest-line"></span>
+          <span class="crest-diamond"></span>
+          <span class="crest-line"></span>
+        </div>
+
+        <h1 class="title-hero">
+          <span class="hero-main">NEXUS MAZE</span>
+          <span class="hero-sub">INFINITE LABYRINTH</span>
+        </h1>
+
+        <div class="title-crest-bars bottom" aria-hidden="true">
+          <span class="crest-line"></span>
+          <span class="crest-diamond"></span>
+          <span class="crest-line"></span>
+        </div>
+
+        <div class="title-meta-bar">
+          <div class="title-stats mono">
+            <span id="titleBestScore">Best Score 0</span>
+            <span class="dot">·</span>
+            <span id="titleBestDepth" class="sb-gold">Deepest 0m</span>
+          </div>
+        </div>
+
+        <div class="title-command-stack">
+          <button id="btnPlay" type="button" class="btn btn-primary btn-deploy">Deploy Into Maze</button>
+          <div class="title-controls-hint mono">
+            <span>WASD Move</span>
+            <span class="dot">·</span>
+            <span>Mouse Aim &amp; Fire</span>
+            <span class="dot">·</span>
+            <span>Shift Dash</span>
+          </div>
+          <a class="title-llc-pill" href="https://landrcy.github.io/">← Back to LLC Hub</a>
+        </div>
+      </div>
+
+      <!-- Right Live Animated Showcase of All 3 Hostile Units -->
+      <aside class="title-decal-panel right" aria-hidden="true">
+        <div class="decal-header mono">HOSTILE INTEL // 3 UNITS</div>
+        <canvas id="titleDecalRight" width="140" height="220"></canvas>
+        <div class="decal-footer mono">TANK · TNT · SPIDER</div>
+      </aside>
+    </div>
+  </section>
+
+  <script src="js/sfx.js?v=1"></script>
+  <script src="js/sprites.js?v=1"></script>
+  <script src="js/maze.js?v=1"></script>
+  <script src="js/vision.js?v=1"></script>
+  <script src="js/lighting.js?v=1"></script>
+  <script src="js/destruction.js?v=1"></script>
+  <script src="js/game.js?v=1"></script>
+</body>
+</html>

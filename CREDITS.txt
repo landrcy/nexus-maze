@@ -1,0 +1,23 @@
+NEXUS TANK REMASTERED — CREDITS & LICENSES
+
+ORIGINAL INSPIRATION
+  "Nexus Tank (Upgrade spaghetti)" by thebananaboy on Scratch (https://scratch.mit.edu/projects/86990398/)
+
+ENGINE & ART ARCHITECTURE
+  Built following the Pixel Toybox Sandbox pure pixel-art discipline:
+  - Procedural 3D normal-mapped pixel sprites with 2x2 checkerboard ramps & quantized offscreen light caching
+  - Multi-source 4x4 Bayer-dithered dynamic lighting & 1px scanline ground shadows
+  - Organic Voronoi pixel shard destruction baked onto a persistent O(1) floor decal buffer
+  - Zero-allocation spatial hash broadphase & pooled real CC0 Foley audio (zero synthesized oscillators)
+
+AUDIO (100% CC0 1.0 PUBLIC DOMAIN RECORDED FOLEY — ZERO SYNTHESIZED OSCILLATORS)
+  pop_1..4, boom, firecracker, ice_1..2, clink_1..3, knock_1..2, chime_1..3, whoosh_1..2, fire, bell
+    — BigSoundBank by Joseph Sardin (CC0 1.0) — https://bigsoundbank.com
+  metal1, metal2, anvil1, anvil4, coin, spell, magic1..3, coins, deep
+    — OpenGameArt.org (artisticdude, JaggedStone, Amarikah, CC0 Foundry) (CC0 1.0)
+  click, scroll, thump
+    — Kenney "RPG Audio" (CC0 1.0) — https://kenney.nl/assets/rpg-audio
+  laser, laserOn, zoom, dyson, crash, rumble, select
+    — Kenney Sci-Fi / Impact / Interface / Digital Audio (CC0 1.0) — https://kenney.nl
+  glass_crack
+    — CC0 Foley recording
