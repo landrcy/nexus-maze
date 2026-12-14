@@ -16,9 +16,13 @@
   const { SFX, Sprites, Maze, Vision, Lighting, Destruction, Net } = window.NM;
   const { GiantFortressMaze, TILE, MAP_TILES, CHUNK_TILES, CHUNK_PX, GLOBAL_SEED, floorDiv } = Maze;
 
-  const VERSION = 'v3.0';
+  const VERSION = 'v3.1';
   const VIEW_W = 480;
   const VIEW_H = 360;
+
+  // Faction rules: Tanks <-> Bugs fight each other & Players; TNT runners hunt Players ONLY!
+  const isTankUnit = (k) => k === 'tank' || k === 'pinkTank';
+  const isBugUnit = (k) => k === 'spider' || k === 'ant';
 
   const canvas = document.getElementById('stage');
   const ctx = canvas.getContext('2d');
@@ -880,11 +884,13 @@
     if (G.score > save.bestScore) { save.bestScore = G.score; persistSave(); }
   }
 
-  function damageEnemy(e, dmg, srcX, srcY, fromBlast = false) {
+  function damageEnemy(e, dmg, srcX, srcY, fromBlast = false, awardPlayer = true) {
     if (e.dead) return;
     if (!isWorldHost()) {
       // Non-host sends hit to World Host & plays snappy local feedback!
-      server.broadcast('enemy-hit', { id: e.id, dmg, srcX, srcY });
+      if (awardPlayer) {
+        server.broadcast('enemy-hit', { id: e.id, dmg, srcX, srcY });
+      }
       e.hitFlash = 0.12;
       SFX.hit(e.kind === 'tank' || e.kind === 'pinkTank');
       destruction.spawnBurst(e.x, e.y, 5, ['#fff6cc', '#ff9848', '#d43a44'], 35, 100, 0.12, 0.28, 2);
@@ -900,8 +906,11 @@
     e.vx += Math.cos(a) * kb;
     e.vy += Math.sin(a) * kb;
 
+    const distToMe = G.player ? Math.hypot(e.x - G.player.x, e.y - G.player.y) : 999;
+    const nearMe = distToMe < 300;
+
     if (e.hp > 0) {
-      SFX.hit(e.kind === 'tank' || e.kind === 'pinkTank');
+      if (awardPlayer || nearMe) SFX.hit(e.kind === 'tank' || e.kind === 'pinkTank');
       destruction.spawnBurst(
         e.x, e.y, 5,
         e.kind === 'pinkTank' ? ['#ffe2f4', '#ff74c4', '#b42c78'] :
@@ -914,7 +923,7 @@
     }
 
     if (e.kind === 'tnt') {
-      detonateTnt(e, true);
+      detonateTnt(e, awardPlayer);
       return;
     }
 
@@ -922,58 +931,64 @@
     const light = lighting.sampleSpriteLight(e.x, e.y);
 
     if (e.kind === 'tank') {
-      G.kills.tank++;
-      G.score += e.score;
+      if (awardPlayer) { G.kills.tank++; G.score += e.score; }
       const hullC = Sprites.getTankHullCanvas('crimson', 0, light, e.hullAngle, true);
       const turC = Sprites.getTankTurretCanvas('crimson', light, e.turretAngle, true, false);
-      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 125, 7, (v) => SFX.debrisBounce(v));
+      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 125, 7, nearMe ? (v) => SFX.debrisBounce(v) : null);
       destruction.shatterSprite(turC, e.x, e.y, e.vx, e.vy, 140, 5);
       destruction.spawnPixelExplosion(e.x, e.y, 0.72);
       addFlash(e.x, e.y, 115, 1.3, 'warm', 0.24);
-      G.shake = Math.max(G.shake, 5.2);
-      G.hitstop = Math.max(G.hitstop, 0.036);
-      SFX.kill('tank');
-      addFloat(e.x, e.y - 12, `+${e.score}`, '#f2be5c');
+      if (awardPlayer) {
+        G.shake = Math.max(G.shake, 5.2);
+        G.hitstop = Math.max(G.hitstop, 0.036);
+        addFloat(e.x, e.y - 12, `+${e.score}`, '#f2be5c');
+      } else if (nearMe) {
+        G.shake = Math.max(G.shake, 2.2);
+      }
+      if (awardPlayer || nearMe) SFX.kill('tank');
       if (G.player.hp < G.player.maxHp && Math.random() < 0.35) {
         G.pickups.push({ x: e.x, y: e.y, life: 22 });
       }
     } else if (e.kind === 'pinkTank') {
-      G.kills.pinkTank++;
-      G.score += e.score;
+      if (awardPlayer) { G.kills.pinkTank++; G.score += e.score; }
       const hullC = Sprites.getPinkTankHullCanvas(0, light, e.hullAngle);
       const turC = Sprites.getPinkTankTurretCanvas(light, e.turretAngle, true);
-      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 130, 6, (v) => SFX.debrisBounce(v));
+      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 130, 6, nearMe ? (v) => SFX.debrisBounce(v) : null);
       destruction.shatterSprite(turC, e.x, e.y, e.vx, e.vy, 145, 4);
       destruction.spawnPixelExplosion(e.x, e.y, 0.62);
       addFlash(e.x, e.y, 96, 1.2, 'cool', 0.22);
-      G.shake = Math.max(G.shake, 4.2);
-      SFX.kill('tank');
-      addFloat(e.x, e.y - 12, `+${e.score}`, '#ff94d4');
+      if (awardPlayer) {
+        G.shake = Math.max(G.shake, 4.2);
+        addFloat(e.x, e.y - 12, `+${e.score}`, '#ff94d4');
+      } else if (nearMe) {
+        G.shake = Math.max(G.shake, 1.8);
+      }
+      if (awardPlayer || nearMe) SFX.kill('tank');
       if (G.player.hp < G.player.maxHp && Math.random() < 0.3) {
         G.pickups.push({ x: e.x, y: e.y, life: 22 });
       }
     } else if (e.kind === 'ant') {
-      G.kills.ant++;
-      G.score += e.score;
+      if (awardPlayer) { G.kills.ant++; G.score += e.score; }
       const antC = Sprites.getAntCanvas(0, light, e.angle);
       destruction.shatterSprite(antC, e.x, e.y, e.vx, e.vy, 85, 4);
       destruction.stampIchor(e.x, e.y, 5, 'rgba(138, 42, 32, 0.42)');
       destruction.spawnBurst(e.x, e.y, 7, ['#ff9864', '#c83a28', '#521414'], 30, 95, 0.12, 0.30, 1);
-      SFX.kill('spider');
-      addFloat(e.x, e.y - 8, `+${e.score}`, '#ffaa78');
+      if (awardPlayer || nearMe) SFX.kill('spider');
+      if (awardPlayer) addFloat(e.x, e.y - 8, `+${e.score}`, '#ffaa78');
     } else {
-      G.kills.spider++;
-      G.score += e.score;
+      if (awardPlayer) { G.kills.spider++; G.score += e.score; }
       const spC = Sprites.getSpiderCanvas(0, false, light, e.angle);
-      destruction.shatterSprite(spC, e.x, e.y, e.vx, e.vy, 95, 6, (v) => SFX.debrisBounce(v));
+      destruction.shatterSprite(spC, e.x, e.y, e.vx, e.vy, 95, 6, nearMe ? (v) => SFX.debrisBounce(v) : null);
       destruction.stampIchor(e.x, e.y, 10);
       destruction.spawnBurst(e.x, e.y, 12, ['#b87cff', '#ff4862', '#4c346e'], 35, 115, 0.16, 0.42, 2);
-      G.shake = Math.max(G.shake, 2.2);
-      SFX.kill('spider');
-      addFloat(e.x, e.y - 10, `+${e.score}${fromBlast ? '!' : ''}`, '#d6a4ff');
+      if (awardPlayer) {
+        G.shake = Math.max(G.shake, 2.2);
+        addFloat(e.x, e.y - 10, `+${e.score}${fromBlast ? '!' : ''}`, '#d6a4ff');
+      }
+      if (awardPlayer || nearMe) SFX.kill('spider');
     }
 
-    if (G.score > save.bestScore) {
+    if (awardPlayer && G.score > save.bestScore) {
       save.bestScore = G.score;
       persistSave();
     }
@@ -1404,6 +1419,32 @@
     const players = getAllActivePlayerPositions();
     if (!players.length) return;
 
+    // Faction target selector:
+    // - Tanks (tank, pinkTank) fight Players AND Bugs (spider, ant)
+    // - Bugs (spider, ant) fight Players AND Tanks (tank, pinkTank)
+    // - TNT Runners (tnt) hunt Players ONLY!
+    function pickCombatTarget(e, nearestPl, distPl, seesPl) {
+      let best = seesPl ? nearestPl : null;
+      let bestDist = seesPl ? distPl : 246;
+      const wantBugs = isTankUnit(e.kind);
+      const wantTanks = isBugUnit(e.kind);
+      if (!wantBugs && !wantTanks) {
+        return { target: best, dist: bestDist, sees: !!best };
+      }
+      for (let j = 0; j < G.enemies.length; j++) {
+        const other = G.enemies[j];
+        if (other === e || other.dead) continue;
+        if (wantBugs && !isBugUnit(other.kind)) continue;
+        if (wantTanks && !isTankUnit(other.kind)) continue;
+        const d = Math.hypot(other.x - e.x, other.y - e.y);
+        if (d < bestDist && Vision.hasLineOfSight(maze, e.x, e.y, other.x, other.y, 245)) {
+          bestDist = d;
+          best = other;
+        }
+      }
+      return { target: best, dist: bestDist, sees: !!best };
+    }
+
     for (let i = G.enemies.length - 1; i >= 0; i--) {
       const e = G.enemies[i];
       if (e.dead) { G.enemies.splice(i, 1); continue; }
@@ -1420,7 +1461,8 @@
       }
 
       const seesPlayer = distP < 245 && Vision.hasLineOfSight(maze, e.x, e.y, targetPl.x, targetPl.y, 245);
-      if (seesPlayer) {
+      const { target: combatTgt, dist: combatDist, sees: seesTarget } = pickCombatTarget(e, targetPl, distP, seesPlayer);
+      if (seesTarget) {
         e.alertTimer = 6.5;
       }
 
@@ -1428,7 +1470,7 @@
       const oldY = e.y;
 
       // ---------------------------------------------------------------------
-      // UNIT 1: CRIMSON ENEMY TANK (Heavy Armored Artillery + Laser Sight)
+      // UNIT 1: CRIMSON ENEMY TANK (Attacks Players & Bugs!)
       // ---------------------------------------------------------------------
       if (e.kind === 'tank') {
         e.fireCd = Math.max(0, e.fireCd - dt);
@@ -1438,7 +1480,7 @@
           e.telegraph -= dt;
           e.vx *= Math.pow(0.01, dt);
           e.vy *= Math.pow(0.01, dt);
-          if (seesPlayer) e.telegraphAngle = angleLerp(e.telegraphAngle, Math.atan2(targetPl.y - e.y, targetPl.x - e.x), dt * 4.5);
+          if (seesTarget) e.telegraphAngle = angleLerp(e.telegraphAngle, Math.atan2(combatTgt.y - e.y, combatTgt.x - e.x), dt * 4.5);
           e.turretAngle = e.telegraphAngle;
 
           if (e.telegraph <= 0) {
@@ -1455,22 +1497,22 @@
             server.broadcast('enemy-shoot', { x: Math.round(mx), y: Math.round(my), a: Number(e.turretAngle.toFixed(3)), k: 'enemy' });
             destruction.spawnBurst(mx, my, 6, ['#fff2c4', '#ff7c44', '#e0343e'], 30, 95, 0.1, 0.25, 2);
             addFlash(mx, my, 58, 0.9, 'warm', 0.12);
-            SFX.enemyTankShot(Math.max(0.2, 1 - distP / 340));
+            if (distP < 340) SFX.enemyTankShot(Math.max(0.15, 1 - distP / 340));
           }
-        } else if (seesPlayer) {
-          const aimA = Math.atan2(targetPl.y - e.y, targetPl.x - e.x);
+        } else if (seesTarget) {
+          const aimA = Math.atan2(combatTgt.y - e.y, combatTgt.x - e.x);
           e.turretAngle = angleLerp(e.turretAngle, aimA, dt * 6.5);
-          if (distP > 125) {
-            const ma = steerToward(e, targetPl.x, targetPl.y, e.speed, dt);
+          if (combatDist > 125) {
+            const ma = steerToward(e, combatTgt.x, combatTgt.y, e.speed, dt);
             e.hullAngle = angleLerp(e.hullAngle, ma, dt * 7);
-          } else if (distP < 64) {
+          } else if (combatDist < 64) {
             const ba = steerToward(e, e.x - Math.cos(aimA) * 40, e.y - Math.sin(aimA) * 40, e.speed * 0.72, dt);
             e.hullAngle = angleLerp(e.hullAngle, ba, dt * 7);
           } else {
             e.vx *= Math.pow(0.02, dt);
             e.vy *= Math.pow(0.02, dt);
           }
-          if (e.fireCd <= 0 && distP < 225) {
+          if (e.fireCd <= 0 && combatDist < 225) {
             e.telegraph = 0.48;
             e.telegraphAngle = aimA;
           }
@@ -1495,7 +1537,7 @@
       }
 
       // ---------------------------------------------------------------------
-      // UNIT 2: SMALL PINK STRAFING 3-BURST TANK!
+      // UNIT 2: SMALL PINK STRAFING 3-BURST TANK (Attacks Players & Bugs!)
       // ---------------------------------------------------------------------
       else if (e.kind === 'pinkTank') {
         e.burstCd = Math.max(0, e.burstCd - dt);
@@ -1503,17 +1545,17 @@
         e.recoil = Math.max(0, e.recoil - dt * 22);
         e.strafeFlipTimer -= dt;
 
-        if (seesPlayer) {
-          const aimA = Math.atan2(targetPl.y - e.y, targetPl.x - e.x);
+        if (seesTarget) {
+          const aimA = Math.atan2(combatTgt.y - e.y, combatTgt.x - e.x);
           e.turretAngle = angleLerp(e.turretAngle, aimA, dt * 11);
 
-          // Sideways strafing perpendicular to player (+ gentle range keeping at ~95px!)
+          // Sideways strafing perpendicular to target (+ gentle range keeping at ~95px!)
           if (e.strafeFlipTimer <= 0) {
             e.strafeDir = -e.strafeDir;
             e.strafeFlipTimer = 1.2 + Math.random() * 1.1;
           }
           const perpA = aimA + e.strafeDir * Math.PI * 0.5;
-          const radialBias = distP > 120 ? 0.45 : distP < 65 ? -0.45 : 0;
+          const radialBias = combatDist > 120 ? 0.45 : combatDist < 65 ? -0.45 : 0;
           const sx = Math.cos(perpA) + Math.cos(aimA) * radialBias;
           const sy = Math.sin(perpA) + Math.sin(aimA) * radialBias;
           const slen = Math.hypot(sx, sy) || 1;
@@ -1523,7 +1565,7 @@
           e.hullAngle = angleLerp(e.hullAngle, Math.atan2(e.vy, e.vx), dt * 10);
 
           // Trigger a rapid 3-round plasma burst!
-          if (e.burstLeft === 0 && e.burstCd <= 0 && distP < 225) {
+          if (e.burstLeft === 0 && e.burstCd <= 0 && combatDist < 225) {
             e.burstLeft = 3;
             e.burstGap = 0;
           }
@@ -1547,7 +1589,7 @@
             server.broadcast('enemy-shoot', { x: Math.round(mx), y: Math.round(my), a: Number(shotA.toFixed(3)), k: 'pink' });
             destruction.spawnBurst(mx, my, 4, ['#ffe8f6', '#ff78cc', '#e23a98'], 25, 85, 0.08, 0.2, 1);
             addFlash(mx, my, 42, 0.65, 'cool', 0.09);
-            SFX.enemyTankShot(Math.max(0.18, 0.8 * (1 - distP / 340)));
+            if (distP < 340) SFX.enemyTankShot(Math.max(0.14, 0.8 * (1 - distP / 340)));
           }
         } else {
           e.burstLeft = 0;
@@ -1560,7 +1602,7 @@
 
         e.x += e.vx * dt;
         e.y += e.vy * dt;
-        if (maze.resolveCircleWalls(e, e.r) && seesPlayer) {
+        if (maze.resolveCircleWalls(e, e.r) && seesTarget) {
           e.strafeDir = -e.strafeDir;
           e.strafeFlipTimer = 1.0 + Math.random() * 0.8;
         }
@@ -1568,7 +1610,7 @@
       }
 
       // ---------------------------------------------------------------------
-      // UNIT 3: TNT WALKER (Dynamite Block on 4 Legs)
+      // UNIT 3: TNT RUNNER (Dynamite Block on 4 Legs — Attacks Players ONLY!)
       // ---------------------------------------------------------------------
       else if (e.kind === 'tnt') {
         e.sparkTimer += dt * (e.armed ? 18 : 8);
@@ -1599,12 +1641,12 @@
       }
 
       // ---------------------------------------------------------------------
-      // UNIT 4: SWARM ANTS (5-8+ Fast Pack Swarmers!)
+      // UNIT 4: SWARM ANTS (5-8+ Pack Swarmers — Attack Players & Tanks!)
       // ---------------------------------------------------------------------
       else if (e.kind === 'ant') {
         e.biteCd = Math.max(0, e.biteCd - dt);
-        if (seesPlayer) {
-          const ma = steerToward(e, targetPl.x, targetPl.y, e.speed, dt);
+        if (seesTarget) {
+          const ma = steerToward(e, combatTgt.x, combatTgt.y, e.speed, dt);
           e.angle = angleLerp(e.angle, ma, dt * 15);
         } else {
           const ma = followStrongPath(e, targetPl, e.speed * 0.9, dt);
@@ -1615,17 +1657,33 @@
         maze.resolveCircleWalls(e, e.r);
         e.walkDist += Math.hypot(e.x - oldX, e.y - oldY);
 
-        if (G.player.alive && e.biteCd <= 0 && Math.hypot(G.player.x - e.x, G.player.y - e.y) < e.r + G.player.r + 1) {
-          damagePlayer(6, e.x, e.y, 'Overrun by Ant Swarm');
-          e.biteCd = 0.55;
-          const ba = Math.atan2(e.y - G.player.y, e.x - G.player.x);
-          e.vx = Math.cos(ba) * 85;
-          e.vy = Math.sin(ba) * 85;
+        if (e.biteCd <= 0) {
+          if (G.player.alive && Math.hypot(G.player.x - e.x, G.player.y - e.y) < e.r + G.player.r + 1) {
+            damagePlayer(6, e.x, e.y, 'Overrun by Ant Swarm');
+            e.biteCd = 0.55;
+            const ba = Math.atan2(e.y - G.player.y, e.x - G.player.x);
+            e.vx = Math.cos(ba) * 85;
+            e.vy = Math.sin(ba) * 85;
+          } else {
+            // Swarm Ants bite enemy Crimson & Pink Tanks!
+            for (let j = 0; j < G.enemies.length; j++) {
+              const other = G.enemies[j];
+              if (other.dead || !isTankUnit(other.kind)) continue;
+              if (Math.hypot(other.x - e.x, other.y - e.y) < e.r + other.r + 2) {
+                damageEnemy(other, 6, e.x, e.y, false, false);
+                e.biteCd = 0.55;
+                const ba = Math.atan2(e.y - other.y, e.x - other.x);
+                e.vx = Math.cos(ba) * 85;
+                e.vy = Math.sin(ba) * 85;
+                break;
+              }
+            }
+          }
         }
       }
 
       // ---------------------------------------------------------------------
-      // UNIT 5: STALKER SPIDER (Fast 8-Legged Arachnid w/ Pounce Lunge)
+      // UNIT 5: STALKER SPIDER (8-Legged Arachnid — Attacks Players & Tanks!)
       // ---------------------------------------------------------------------
       else {
         e.lungeCd = Math.max(0, e.lungeCd - dt);
@@ -1635,17 +1693,17 @@
           e.lungeTime = Math.max(0, e.lungeTime - dt);
           e.vx = e.lungeDirX * 185;
           e.vy = e.lungeDirY * 185;
-        } else if (seesPlayer) {
-          const toA = Math.atan2(targetPl.y - e.y, targetPl.x - e.x);
+        } else if (seesTarget) {
+          const toA = Math.atan2(combatTgt.y - e.y, combatTgt.x - e.x);
           e.angle = angleLerp(e.angle, toA, dt * 14);
-          steerToward(e, targetPl.x, targetPl.y, e.speed, dt);
+          steerToward(e, combatTgt.x, combatTgt.y, e.speed, dt);
 
-          if (e.lungeCd <= 0 && distP < 74 && distP > 22) {
+          if (e.lungeCd <= 0 && combatDist < 74 && combatDist > 22) {
             e.lungeTime = 0.20;
             e.lungeCd = 1.35 + Math.random() * 0.4;
             e.lungeDirX = Math.cos(toA);
             e.lungeDirY = Math.sin(toA);
-            SFX.spiderLunge(Math.max(0.2, 1 - distP / 260));
+            if (distP < 260) SFX.spiderLunge(Math.max(0.15, 1 - distP / 260));
           }
         } else {
           const ma = followStrongPath(e, targetPl, e.speed * 0.9, dt);
@@ -1657,13 +1715,30 @@
         maze.resolveCircleWalls(e, e.r);
         e.walkDist += Math.hypot(e.x - oldX, e.y - oldY);
 
-        if (G.player.alive && e.biteCd <= 0 && Math.hypot(G.player.x - e.x, G.player.y - e.y) < e.r + G.player.r + 1) {
-          damagePlayer(14, e.x, e.y, 'Ambushed by Stalker Spider');
-          e.biteCd = 0.65;
-          const ba = Math.atan2(e.y - G.player.y, e.x - G.player.x);
-          e.vx = Math.cos(ba) * 95;
-          e.vy = Math.sin(ba) * 95;
-          e.lungeTime = 0;
+        if (e.biteCd <= 0) {
+          if (G.player.alive && Math.hypot(G.player.x - e.x, G.player.y - e.y) < e.r + G.player.r + 1) {
+            damagePlayer(14, e.x, e.y, 'Ambushed by Stalker Spider');
+            e.biteCd = 0.65;
+            const ba = Math.atan2(e.y - G.player.y, e.x - G.player.x);
+            e.vx = Math.cos(ba) * 95;
+            e.vy = Math.sin(ba) * 95;
+            e.lungeTime = 0;
+          } else {
+            // Stalker Spiders lunge & bite enemy Crimson & Pink Tanks!
+            for (let j = 0; j < G.enemies.length; j++) {
+              const other = G.enemies[j];
+              if (other.dead || !isTankUnit(other.kind)) continue;
+              if (Math.hypot(other.x - e.x, other.y - e.y) < e.r + other.r + 2) {
+                damageEnemy(other, 14, e.x, e.y, false, false);
+                e.biteCd = 0.65;
+                const ba = Math.atan2(e.y - other.y, e.x - other.x);
+                e.vx = Math.cos(ba) * 95;
+                e.vy = Math.sin(ba) * 95;
+                e.lungeTime = 0;
+                break;
+              }
+            }
+          }
         }
       }
     }
@@ -1747,6 +1822,22 @@
             hit = true;
             break;
           }
+          // Tank bullets also hit & destroy Bugs (Spiders & Swarm Ants)!
+          for (let j = 0; j < G.enemies.length; j++) {
+            const e = G.enemies[j];
+            if (e.dead || !isBugUnit(e.kind)) continue;
+            if (Math.hypot(b.x - e.x, b.y - e.y) < e.r + b.r + 1) {
+              if (isWorldHost()) {
+                damageEnemy(e, b.dmg, b.x, b.y, false, false);
+              } else {
+                e.hitFlash = 0.10;
+                destruction.spawnBurst(b.x, b.y, 5, ['#ffb478', '#d28cff', '#ff5268'], 30, 95, 0.10, 0.24, 1);
+              }
+              hit = true;
+              break;
+            }
+          }
+          if (hit) break;
         } else if (b.ownerId === server.selfId) {
           // Local player bullet -> hits enemies AND non-allied Rival Online Players!
           for (let j = 0; j < G.enemies.length; j++) {
