@@ -1,12 +1,12 @@
 /* ==========================================================================
-   js/lighting.js — World-Space 4×4 Bayer-Dithered Dynamic Lighting Engine
-   Exact Nexus Tank Remastered lighting aesthetic adapted for an infinite
-   scrolling raycast maze:
+   js/lighting.js — World-Locked 4×4 Bayer-Dithered Dynamic Lighting Engine
+   Exact Nexus Tank Remastered lighting aesthetic, world-grid locked so the
+   4×4 Bayer dither pattern NEVER swims, boils, or shimmers as the camera
+   scrolls across the infinite maze!
    - Crisp 2×2 pixel Bayer ordered dither stepping (zero blurry gradients)
    - Dual-channel additive light buffers (warm amber + cool cyan)
    - Directional tank turret headlamp beam (sweeps corridors as you aim!)
-   - World-space normal-map light sampling for every unit sprite
-   - Crisp 1px scanline directional pixel ground shadows
+   - World-space normal-map light sampling for every unit & prop sprite
    ========================================================================== */
 
 window.NM = window.NM || {};
@@ -25,8 +25,9 @@ window.NM.Lighting = (() => {
     constructor(width, height) {
       this.w = width;
       this.h = height;
-      this.gw = Math.ceil(width / STEP);
-      this.gh = Math.ceil(height / STEP);
+      // +1 cell padding so world-locked sub-step alignment covers 100% of viewport
+      this.gw = Math.ceil(width / STEP) + 1;
+      this.gh = Math.ceil(height / STEP) + 1;
       this.len = this.gw * this.gh;
 
       this.lightBuf = new Float32Array(this.len);
@@ -39,18 +40,26 @@ window.NM.Lighting = (() => {
       this.ctx = this.canvas.getContext('2d', { willReadFrequently: false });
       this.img = this.ctx.createImageData(this.gw, this.gh);
 
-      this.duskMode = true; // Moody lit fortress maze (toggleable via [K])
+      this.duskMode = true;
       this.camX = 0;
       this.camY = 0;
+      this.cellOffX = 0;
+      this.cellOffY = 0;
+      this.gridOriginX = 0;
+      this.gridOriginY = 0;
       this.lights = [];
     }
 
     beginFrame(camX, camY) {
       this.camX = camX;
       this.camY = camY;
+      // Lock 2x2 lighting grid strictly to world STEP multiples -> ZERO shimmer!
+      this.cellOffX = Math.floor(camX / STEP);
+      this.cellOffY = Math.floor(camY / STEP);
+      this.gridOriginX = this.cellOffX * STEP;
+      this.gridOriginY = this.cellOffY * STEP;
       this.lights.length = 0;
 
-      // Ambient floor inside visible raycast sightline
       const ambient = this.duskMode ? 0.24 : 0.72;
       this.lightBuf.fill(ambient);
       this.warmBuf.fill(0);
@@ -62,9 +71,9 @@ window.NM.Lighting = (() => {
       if (intensity <= 0.01 || radius <= 2) return;
       this.lights.push({ x: wx, y: wy, r: radius, intensity, channel });
 
-      const sx = wx - this.camX;
-      const sy = wy - this.camY;
-      if (sx + radius < 0 || sx - radius > this.w || sy + radius < 0 || sy - radius > this.h) {
+      const sx = wx - this.gridOriginX;
+      const sy = wy - this.gridOriginY;
+      if (sx + radius < 0 || sx - radius > this.gw * STEP || sy + radius < 0 || sy - radius > this.gh * STEP) {
         return;
       }
 
@@ -80,7 +89,7 @@ window.NM.Lighting = (() => {
       const gw = this.gw;
       const lBuf = this.lightBuf;
       const cBuf = channel === 'cool' ? this.coolBuf : this.warmBuf;
-      const tintMul = channel === 'cool' ? 0.76 : 0.74;
+      const tintMul = channel === 'cool' ? 0.74 : 0.76;
 
       for (let py = y0; py <= y1; py++) {
         const dy = py - cy;
@@ -104,7 +113,6 @@ window.NM.Lighting = (() => {
       if (intensity <= 0.01 || radius <= 4) return;
       const dirX = Math.cos(angle);
       const dirY = Math.sin(angle);
-      // Also push a virtual forward light for normal-mapped sprite highlights down the hallway
       this.lights.push({
         x: wx + dirX * 26,
         y: wy + dirY * 26,
@@ -113,8 +121,8 @@ window.NM.Lighting = (() => {
         channel,
       });
 
-      const sx = wx - this.camX;
-      const sy = wy - this.camY;
+      const sx = wx - this.gridOriginX;
+      const sy = wy - this.gridOriginY;
       const cx = sx / STEP;
       const cy = sy / STEP;
       const r = radius / STEP;
@@ -130,7 +138,7 @@ window.NM.Lighting = (() => {
       const gw = this.gw;
       const lBuf = this.lightBuf;
       const cBuf = channel === 'cool' ? this.coolBuf : this.warmBuf;
-      const tintMul = channel === 'cool' ? 0.42 : 0.56;
+      const tintMul = channel === 'cool' ? 0.40 : 0.56;
 
       for (let py = y0; py <= y1; py++) {
         const dy = py - cy;
@@ -164,7 +172,7 @@ window.NM.Lighting = (() => {
       ly *= weightSum;
       lz *= weightSum;
 
-      let strongest = this.duskMode ? 0.6 : 0.96;
+      let strongest = this.duskMode ? 0.62 : 0.96;
       const list = this.lights;
       for (let i = 0; i < list.length; i++) {
         const lt = list[i];
@@ -194,32 +202,31 @@ window.NM.Lighting = (() => {
       };
     }
 
-    // Render crisp 4×4 Bayer-dithered darkness + stepped cyan/amber glow into ctx
-    // (Caller clips ctx to the raycast visibility region so light never leaks past walls!)
+    // Render world-locked 4×4 Bayer-dithered darkness + stepped glow
     renderOverlay(ctx, alertFlash = 0) {
-      const { gw, gh, lightBuf, warmBuf, coolBuf } = this;
+      const { gw, gh, lightBuf, warmBuf, coolBuf, cellOffX, cellOffY } = this;
       const data = this.img.data;
-      const maxDarkAlpha = this.duskMode ? 196 : 68;
+      const maxDarkAlpha = this.duskMode ? 194 : 64;
 
       for (let y = 0; y < gh; y++) {
         const row = y * gw;
-        const bRow = (y & 3) << 2;
+        const bRow = ((y + cellOffY) & 3) << 2;
         for (let x = 0; x < gw; x++) {
           const idx = row + x;
-          const bayer = (BAYER_4X4[bRow | (x & 3)] + 0.5) / 16;
+          const bayer = (BAYER_4X4[bRow | ((x + cellOffX) & 3)] + 0.5) / 16;
 
           const l = lightBuf[idx];
           const warm = warmBuf[idx];
           const cool = coolBuf[idx];
           const o = idx << 2;
 
-          // Stepped additive pixel glow (cool cyan headlamp / shots or warm amber blast / braziers)
+          // Stepped additive pixel glow (cool cyan headlamp/shots or warm amber fire/blasts)
           const glowStrength = Math.max(warm, cool);
           if (glowStrength > 0.34 && l > 0.55) {
             const gLevel = Math.min(1, (glowStrength - 0.28) * 0.92);
             const steps = Math.floor(gLevel * 3 + bayer);
             if (steps >= 1) {
-              const a = steps === 1 ? 24 : steps === 2 ? 48 : 72;
+              const a = steps === 1 ? 24 : steps === 2 ? 48 : 74;
               if (cool >= warm) {
                 data[o] = 56;
                 data[o + 1] = 220;
@@ -235,7 +242,7 @@ window.NM.Lighting = (() => {
             }
           }
 
-          // Crisp 4-level Bayer-dithered darkness (#090612)
+          // Crisp 4-level world-locked Bayer-dithered darkness (#090612)
           const darkness = Math.max(0, Math.min(1, 1 - l));
           const level = Math.floor(darkness * 4 + bayer);
           if (level <= 0) {
@@ -252,10 +259,15 @@ window.NM.Lighting = (() => {
 
       this.ctx.putImageData(this.img, 0, 0);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(this.canvas, 0, 0, this.w, this.h);
+      ctx.drawImage(
+        this.canvas,
+        this.gridOriginX - this.camX,
+        this.gridOriginY - this.camY,
+        this.gw * STEP,
+        this.gh * STEP
+      );
     }
 
-    // Crisp 1px scanline directional pixel ground shadow (in screen space)
     drawPixelShadow(ctx, sx, sy, rx, ry, light) {
       const offX = Math.round(-(light ? light.lx : -0.2) * 3.5);
       const offY = Math.round(ry * 0.55 + 2);

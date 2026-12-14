@@ -187,7 +187,14 @@ window.NM.Vision = (() => {
     const TILE = window.NM.Maze.TILE;
     const segments = buildMergedSegments(maze, ox, oy, range);
 
-    // Collect unique corner angles
+    const wrapAngle = (ang) => {
+      let a = ang;
+      while (a < -Math.PI) a += Math.PI * 2;
+      while (a >= Math.PI) a -= Math.PI * 2;
+      return a;
+    };
+
+    // Collect unique corner angles (normalized into [-PI, PI) so zero wraparound tears!)
     const angles = [];
     const seenPts = new Set();
     for (let i = 0; i < segments.length; i++) {
@@ -199,13 +206,14 @@ window.NM.Vision = (() => {
         if (seenPts.has(pKey)) continue;
         seenPts.add(pKey);
         const a = Math.atan2(vy - oy, vx - ox);
-        angles.push(a - EPS, a, a + EPS);
+        angles.push(wrapAngle(a - EPS), wrapAngle(a), wrapAngle(a + EPS));
       }
     }
 
     // Cast every ray against all merged segments
     const hits = [];
     const segCount = segments.length;
+    const wallSegCount = segCount - 4; // Last 4 segments are outer bounding box
 
     for (let i = 0; i < angles.length; i++) {
       const a = angles[i];
@@ -213,6 +221,7 @@ window.NM.Vision = (() => {
       const rdy = Math.sin(a);
 
       let bestT = range * 1.5;
+      let hitWall = false;
       for (let j = 0; j < segCount; j++) {
         const s = segments[j];
         const sx = s[0];
@@ -231,6 +240,7 @@ window.NM.Vision = (() => {
         const u = (qpx * rdy - qpy * rdx) / denom;
         if (u >= -1e-6 && u <= 1 + 1e-6) {
           bestT = t;
+          hitWall = j < wallSegCount;
         }
       }
 
@@ -239,14 +249,14 @@ window.NM.Vision = (() => {
         y: oy + rdy * bestT,
         a,
         dist: bestT,
+        hitWall,
       });
     }
 
     hits.sort((p, q) => p.a - q.a);
 
-    // Determine directly-seen wall tiles & mark explored floor/wall tiles!
-    // Uses fast angular sweep of 96 DDA rays across 360° (microseconds!) to tag
-    // every single wall block touched by light and every floor tile seen.
+    // 100% Analytic Wall Tile Discovery: walk every wall-aligned edge (h0 -> h1)
+    // of the exact visibility polygon so ZERO exposed wall tiles can EVER pop or flicker!
     const visibleWalls = new Set();
     const visibleFloors = new Set();
     const ptx = Math.floor(ox / TILE);
@@ -255,8 +265,60 @@ window.NM.Vision = (() => {
     visibleFloors.add(pKey);
     maze.explored.add(pKey);
 
-    const sweepCount = 180;
-    const maxExploreDist = 305;
+    const nHits = hits.length;
+    const maxWallDist = range + 16;
+    for (let i = 0; i < nHits; i++) {
+      const h0 = hits[i];
+      const h1 = hits[(i + 1) % nHits];
+      if (!h0.hitWall && !h1.hitWall) continue;
+      if (Math.min(h0.dist, h1.dist) > maxWallDist) continue;
+
+      // Vertical wall face on grid column gx * TILE
+      if (Math.abs(h0.x - h1.x) < 0.15) {
+        const gx = Math.round(h0.x / TILE);
+        if (Math.abs(h0.x - gx * TILE) < 0.25) {
+          const wallCol = ox < h0.x ? gx : gx - 1;
+          const yMin = Math.min(h0.y, h1.y);
+          const yMax = Math.max(h0.y, h1.y);
+          if (yMax - yMin > 0.2) {
+            const ty0 = Math.floor((yMin + 0.1) / TILE);
+            const ty1 = Math.floor((yMax - 0.1) / TILE);
+            for (let ty = ty0; ty <= ty1; ty++) {
+              if (maze.isWall(wallCol, ty)) {
+                const wk = `${wallCol},${ty}`;
+                visibleWalls.add(wk);
+                maze.explored.add(wk);
+              }
+            }
+          }
+        }
+      }
+
+      // Horizontal wall face on grid row gy * TILE
+      if (Math.abs(h0.y - h1.y) < 0.15) {
+        const gy = Math.round(h0.y / TILE);
+        if (Math.abs(h0.y - gy * TILE) < 0.25) {
+          const wallRow = oy < h0.y ? gy : gy - 1;
+          const xMin = Math.min(h0.x, h1.x);
+          const xMax = Math.max(h0.x, h1.x);
+          if (xMax - xMin > 0.2) {
+            const tx0 = Math.floor((xMin + 0.1) / TILE);
+            const tx1 = Math.floor((xMax - 0.1) / TILE);
+            for (let tx = tx0; tx <= tx1; tx++) {
+              if (maze.isWall(tx, wallRow)) {
+                const wk = `${tx},${wallRow}`;
+                visibleWalls.add(wk);
+                maze.explored.add(wk);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Tag explored floor tiles inside live sightline for the Raycast Radar minimap
+    const sweepCount = 144;
+    const maxExploreDist = 280;
     for (let i = 0; i < sweepCount; i++) {
       const a = (i / sweepCount) * Math.PI * 2;
       const dx = Math.cos(a);
@@ -295,22 +357,6 @@ window.NM.Vision = (() => {
           visibleFloors.add(tk);
           maze.explored.add(tk);
         }
-      }
-    }
-
-    // Also include corner-adjacent walls right next to visible floors where ray passes diagonal
-    for (let i = 0; i < hits.length; i++) {
-      const h = hits[i];
-      if (h.dist > maxExploreDist) continue;
-      // Nudge 2px further along ray direction into the struck wall block!
-      const wx = h.x + Math.cos(h.a) * 2;
-      const wy = h.y + Math.sin(h.a) * 2;
-      const wtx = Math.floor(wx / TILE);
-      const wty = Math.floor(wy / TILE);
-      if (maze.isWall(wtx, wty)) {
-        const wk = `${wtx},${wty}`;
-        visibleWalls.add(wk);
-        maze.explored.add(wk);
       }
     }
 

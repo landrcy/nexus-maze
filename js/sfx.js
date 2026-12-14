@@ -205,6 +205,25 @@ window.NM.SFX = (() => {
       play('clink', { vol: v, rate: 1.7, jitter: 0.2, minGap: 0.06 });
     },
 
+    // Interactive map props (wooden crates, TNT barrels, ceramic urns)
+    crateHit(distAtten = 1) {
+      const a = Math.max(0.2, Math.min(1, distAtten));
+      play('knock', { vol: 0.34 * a, rate: 0.86, jitter: 0.14, minGap: 0.045 });
+    },
+    crateBreak(distAtten = 1) {
+      const a = Math.max(0.2, Math.min(1, distAtten));
+      play('crash', { vol: 0.44 * a, rate: 1.18, jitter: 0.12, minGap: 0.04 });
+      play('knock', { vol: 0.34 * a, rate: 0.78, jitter: 0.14, minGap: 0.04 });
+    },
+    potBreak(distAtten = 1) {
+      const a = Math.max(0.2, Math.min(1, distAtten));
+      play('clink', { vol: 0.36 * a, rate: 1.65, jitter: 0.16, minGap: 0.035 });
+      play('pop', { vol: 0.24 * a, rate: 1.35, jitter: 0.14, minGap: 0.035 });
+    },
+    propSlide(isMetal = false) {
+      play(isMetal ? 'metal' : 'knock', { vol: 0.14, rate: isMetal ? 0.68 : 0.72, jitter: 0.16, minGap: 0.13 });
+    },
+
     // UI feedback
     uiClick() {
       play('click', { vol: 0.36, rate: 1.05, jitter: 0.06, minGap: 0.03 });

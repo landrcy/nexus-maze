@@ -1,13 +1,12 @@
 /* ==========================================================================
-   js/game.js — Nexus Maze Main Simulation, 3-Unit AI & Raycast Pipeline
+   js/game.js — Nexus Maze Main Simulation, 3-Unit AI, Physics Props & Raycast
    - Infinite deterministic chunk-streamed fortress maze
-   - True 2D analytic ray-casting vision (zero visibility past walls!)
-   - 4×4 Bayer-dithered dynamic lighting + directional turret headlamp
-   - 3 distinct handcrafted enemy units:
-       1. Enemy Tank     — Armored ranged artillery with laser sight telegraph
-       2. TNT Walker     — Dynamite "TNT" block on 4 animated legs + chain blasts
-       3. Stalker Spider — Fast 8-legged arachnid that hunts corners & lunges
-   - Voronoi pixel shard destruction & persistent per-chunk floor decals
+   - Glitch-free analytic raycast vision (zero wraparound tears, world-locked
+     4×4 Bayer dithering, silky-smooth zero-pop wall reveal mask)
+   - Interactive destructible & pushable props: Explosive TNT Barrels,
+     pushable Wooden Supply Crates, and breakable Ceramic Fortress Urns
+   - Immersive multi-stage pixel explosions with chain reactions
+   - 3 handcrafted hostile units: Enemy Tank, TNT Walker, Stalker Spider
    ========================================================================== */
 
 (() => {
@@ -24,6 +23,24 @@
   const miniCanvas = document.getElementById('minimap');
   const miniCtx = miniCanvas.getContext('2d');
   miniCtx.imageSmoothingEnabled = false;
+
+  // Offscreen compositing layers for silky-smooth zero-pop wall & lighting reveal!
+  const wallMaskCanvas = document.createElement('canvas');
+  wallMaskCanvas.width = VIEW_W;
+  wallMaskCanvas.height = VIEW_H;
+  const wallMaskCtx = wallMaskCanvas.getContext('2d');
+
+  const wallLayerCanvas = document.createElement('canvas');
+  wallLayerCanvas.width = VIEW_W;
+  wallLayerCanvas.height = VIEW_H;
+  const wallLayerCtx = wallLayerCanvas.getContext('2d');
+  wallLayerCtx.imageSmoothingEnabled = false;
+
+  const lightLayerCanvas = document.createElement('canvas');
+  lightLayerCanvas.width = VIEW_W;
+  lightLayerCanvas.height = VIEW_H;
+  const lightLayerCtx = lightLayerCanvas.getContext('2d');
+  lightLayerCtx.imageSmoothingEnabled = false;
 
   // DOM References
   const el = {
@@ -108,10 +125,11 @@
 
     player: null,
     enemies: [],
+    props: [], // Interactive pushable & destructible map props (barrel, crate, pot)
     bullets: [],
     pickups: [],
     floats: [],
-    flashes: [], // { x, y, r, intensity, channel, life, maxLife }
+    flashes: [],
     vis: null,
     minimapTimer: 0,
   };
@@ -155,6 +173,60 @@
   }
 
   // =========================================================================
+  // INTERACTIVE PROP FACTORY (TNT Barrels, Pushable Crates, Ceramic Urns)
+  // =========================================================================
+  function createProp(kind, x, y) {
+    if (kind === 'barrel') {
+      return {
+        kind: 'barrel',
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        r: 8.0,
+        mass: 1.55,
+        hp: 15,
+        maxHp: 15,
+        ignited: false,
+        fuseTimer: 0.36,
+        blastRadius: 68,
+        hitFlash: 0,
+        dead: false,
+      };
+    }
+    if (kind === 'crate') {
+      return {
+        kind: 'crate',
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        r: 8.5,
+        mass: 1.0,
+        hp: 20,
+        maxHp: 20,
+        hitFlash: 0,
+        dustDist: 0,
+        dead: false,
+      };
+    }
+    // Ceramic Fortress Urn
+    return {
+      kind: 'pot',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      r: 5.8,
+      mass: 0.35,
+      hp: 1,
+      maxHp: 1,
+      hitFlash: 0,
+      dead: false,
+    };
+  }
+
+  // =========================================================================
   // ENEMY FACTORY (3 Distinct Units: Enemy Tank, TNT Walker, Stalker Spider)
   // =========================================================================
   function createEnemy(kind, x, y) {
@@ -175,7 +247,7 @@
         treadStampDist: 0,
         recoil: 0,
         fireCd: 0.8 + Math.random() * 0.7,
-        telegraph: 0, // >0 while charging laser sight before firing!
+        telegraph: 0,
         telegraphAngle: 0,
         hitFlash: 0,
         alertTimer: 0,
@@ -218,7 +290,6 @@
       };
     }
 
-    // Default: Stalker Spider
     return {
       kind: 'spider',
       x,
@@ -248,7 +319,7 @@
     };
   }
 
-  // Populate newly approached maze chunks deterministically with all 3 hostile units!
+  // Populate newly approached maze chunks with the 3 enemy units AND interactive props!
   function populateNearbyChunks() {
     const p = G.player;
     const pcx = floorDiv(Math.floor(p.x / TILE), CHUNK_TILES);
@@ -264,14 +335,27 @@
         if (!nodes.length) continue;
 
         const distFromOrigin = Math.hypot(cx, cy);
-        // Spawn chunk guarantees 1 of each unit down surrounding corridors so player meets all 3 early!
+
+        // 1) Spawn Courtyard starter props (so player immediately sees & pushes crates + shoots TNT barrels!)
+        if (cx === 0 && cy === 0) {
+          const sx = maze.spawnPos.x;
+          const sy = maze.spawnPos.y;
+          G.props.push(
+            createProp('crate', sx - 34, sy - 30),
+            createProp('crate', sx - 34, sy + 28),
+            createProp('barrel', sx + 34, sy - 28),
+            createProp('pot', sx + 34, sy + 32),
+            createProp('pot', sx - 18, sy - 38)
+          );
+        }
+
+        // 2) Spawn Enemy Squad (guaranteed mix of Enemy Tank, TNT Walker, Stalker Spider)
         let plan;
         if (cx === 0 && cy === 0) {
           plan = ['spider', 'tnt', 'tank'];
         } else {
           const count = Math.min(7, 3 + Math.floor(distFromOrigin * 0.85) + (Math.random() < 0.45 ? 1 : 0));
           plan = [];
-          // Guarantee balanced variety of all 3 units
           const baseCycle = ['tank', 'tnt', 'spider'];
           for (let i = 0; i < count; i++) {
             if (i < 3) plan.push(baseCycle[i]);
@@ -289,10 +373,8 @@
             const idx = Math.floor(Math.random() * nodes.length);
             if (used.has(idx)) continue;
             const n = nodes[idx];
-            // Never spawn right on top of the player or inside current direct LOS near player
             const dPlayer = Math.hypot(n.x - p.x, n.y - p.y);
             if (dPlayer < 138) continue;
-            if (cx === 0 && cy === 0 && dPlayer < 145) continue;
             used.add(idx);
             chosen = n;
             break;
@@ -301,15 +383,37 @@
             G.enemies.push(createEnemy(plan[i], chosen.x, chosen.y));
           }
         }
+
+        // 3) Spawn Interactive Map Props across the chunk (TNT Barrels, Crates, Urns!)
+        const propPlan = [
+          'crate', 'crate', 'crate', 'crate',
+          'barrel', 'barrel', 'barrel',
+          'pot', 'pot', 'pot',
+        ];
+        for (let i = 0; i < propPlan.length; i++) {
+          for (let tries = 0; tries < 14; tries++) {
+            const idx = Math.floor(Math.random() * nodes.length);
+            if (used.has(idx)) continue;
+            const n = nodes[idx];
+            if (Math.hypot(n.x - p.x, n.y - p.y) < 58) continue;
+            used.add(idx);
+            const jx = (Math.random() - 0.5) * 8;
+            const jy = (Math.random() - 0.5) * 8;
+            const prop = createProp(propPlan[i], n.x + jx, n.y + jy);
+            maze.resolveCircleWalls(prop, prop.r);
+            G.props.push(prop);
+            break;
+          }
+        }
       }
     }
 
-    // Despawn very distant enemies (>760px away) & re-arm far unvisited chunks cleanly
+    // Prune far entities cleanly
     for (let i = G.enemies.length - 1; i >= 0; i--) {
-      const e = G.enemies[i];
-      if (Math.hypot(e.x - p.x, e.y - p.y) > 760) {
-        G.enemies.splice(i, 1);
-      }
+      if (Math.hypot(G.enemies[i].x - p.x, G.enemies[i].y - p.y) > 760) G.enemies.splice(i, 1);
+    }
+    for (let i = G.props.length - 1; i >= 0; i--) {
+      if (Math.hypot(G.props[i].x - p.x, G.props[i].y - p.y) > 820) G.props.splice(i, 1);
     }
   }
 
@@ -320,6 +424,7 @@
     maze.reset(customSeed);
     destruction.clear();
     G.enemies.length = 0;
+    G.props.length = 0;
     G.bullets.length = 0;
     G.pickups.length = 0;
     G.floats.length = 0;
@@ -333,7 +438,7 @@
     G.hurtFlash = 0;
     G.camX = G.player.x - VIEW_W * 0.5;
     G.camY = G.player.y - VIEW_H * 0.5;
-    G.vis = Vision.computeVisibility(maze, G.player.x, G.player.y, 310);
+    G.vis = Vision.computeVisibility(maze, G.player.x, G.player.y, 315);
 
     populateNearbyChunks();
 
@@ -355,18 +460,26 @@
     el.titleBestScore.textContent = `Best Score ${save.bestScore}`;
     el.titleBestDepth.textContent = `Deepest ${save.bestDepth}m`;
 
-    // Setup fresh live showcase maze behind title screen
     maze.reset(4242);
     destruction.clear();
     G.enemies.length = 0;
+    G.props.length = 0;
     G.bullets.length = 0;
     G.pickups.length = 0;
     G.floats.length = 0;
     G.flashes.length = 0;
     G.player = makePlayer();
+    // Place atmospheric showcase crates & barrel in the live menu sanctuary!
+    const sx = maze.spawnPos.x;
+    const sy = maze.spawnPos.y;
+    G.props.push(
+      createProp('crate', sx - 34, sy - 30),
+      createProp('barrel', sx + 34, sy - 28),
+      createProp('pot', sx + 34, sy + 32)
+    );
     G.camX = G.player.x - VIEW_W * 0.5;
     G.camY = G.player.y - VIEW_H * 0.5;
-    G.vis = Vision.computeVisibility(maze, G.player.x, G.player.y, 310);
+    G.vis = Vision.computeVisibility(maze, G.player.x, G.player.y, 315);
   }
 
   function togglePause() {
@@ -388,16 +501,13 @@
     G.hitstop = 0.08;
     G.shake = 10;
 
-    // Shatter player tank into emerald Voronoi shards!
     const light = lighting.sampleSpriteLight(p.x, p.y);
     const hullC = Sprites.getTankHullCanvas('emerald', 0, light, p.hullAngle, false);
     const turC = Sprites.getTankTurretCanvas('emerald', light, p.turretAngle, false, false);
     destruction.shatterSprite(hullC, p.x, p.y, 0, 0, 125, 7, (v) => SFX.debrisBounce(v));
     destruction.shatterSprite(turC, p.x, p.y, 0, 0, 145, 5);
-    destruction.stampScorch(p.x, p.y, 20);
-    destruction.spawnShockwave(p.x, p.y, 52, '#38d8f0', 0.34);
-    destruction.spawnBurst(p.x, p.y, 26, ['#fff6cc', '#ffae44', '#38d8f0', '#46c864'], 40, 150, 0.25, 0.7, 2);
-    addFlash(p.x, p.y, 130, 1.4, 'warm', 0.28);
+    destruction.spawnPixelExplosion(p.x, p.y, 1.05);
+    addFlash(p.x, p.y, 155, 1.65, 'warm', 0.34);
     SFX.playerDead();
 
     if (G.score > save.bestScore) save.bestScore = G.score;
@@ -415,7 +525,7 @@
   }
 
   // =========================================================================
-  // COMBAT ACTIONS: DAMAGE, EXPLOSIONS, KILLS
+  // COMBAT, EXPLOSIVE BLASTS & DESTRUCTIBLE PROP ACTIONS
   // =========================================================================
   function damagePlayer(amount, srcX, srcY) {
     const p = G.player;
@@ -426,7 +536,6 @@
     G.shake = Math.max(G.shake, Math.min(8, 3 + amount * 0.16));
     G.hitstop = 0.03;
 
-    // Knockback impulse away from source
     const a = Math.atan2(p.y - srcY, p.x - srcX);
     p.vx += Math.cos(a) * 110;
     p.vy += Math.sin(a) * 110;
@@ -440,66 +549,162 @@
     }
   }
 
-  // Massive TNT Walker detonation (damages player AND friendly-fire chain kills nearby enemies!)
-  function detonateTnt(e, triggeredByShot = false) {
-    if (e.dead) return;
-    e.dead = true;
-
+  // Shared radial blast solver (hits player, enemies, crates, pots, and chain-detonates TNT!)
+  function applyBlastWave(bx, by, radius, enemyDmg, playerDmg, scale = 1.0) {
     const p = G.player;
-    const distP = Math.hypot(e.x - p.x, e.y - p.y);
-    const atten = Math.max(0.25, 1 - distP / 340);
+    const distP = Math.hypot(bx - p.x, by - p.y);
+    const atten = Math.max(0.25, 1 - distP / 350);
 
-    // Shatter TNT block sprite into crisp Voronoi fragments!
-    const light = lighting.sampleSpriteLight(e.x, e.y);
-    const tntCanvas = Sprites.getTntWalkerCanvas(0, true, 1, light);
-    destruction.shatterSprite(tntCanvas, e.x, e.y, e.vx, e.vy, 155, 8, (v) => SFX.debrisBounce(v));
-    destruction.stampScorch(e.x, e.y, 26);
-    destruction.spawnShockwave(e.x, e.y, e.blastRadius, '#ffba48', 0.30);
-    destruction.spawnShockwave(e.x, e.y, e.blastRadius * 0.62, '#fff4cc', 0.20);
-    destruction.spawnBurst(
-      e.x, e.y, 32,
-      ['#fffbe0', '#ffd254', '#ff7a2e', '#d6322c', '#3c2a3a'],
-      50, 195, 0.2, 0.68, 2
-    );
-    addFlash(e.x, e.y, 140, 1.55, 'warm', 0.28);
+    destruction.spawnPixelExplosion(bx, by, scale);
+    addFlash(bx, by, Math.round(145 * scale), 1.65, 'warm', 0.32);
     SFX.tntExplode(atten);
+    G.shake = Math.max(G.shake, Math.max(3.5, 10 * atten * scale));
+    G.hitstop = Math.max(G.hitstop, 0.048);
 
-    G.shake = Math.max(G.shake, Math.max(3, 9.5 * atten));
-    G.hitstop = Math.max(G.hitstop, 0.045);
+    alertEnemiesBySound(bx, by, 230);
 
-    if (triggeredByShot) {
-      G.kills.tnt++;
-      G.score += e.score;
-      addFloat(e.x, e.y - 14, `+${e.score} BOOM!`, '#ffca54');
+    // 1) Blast damage to player (only if unobstructed by solid maze walls!)
+    if (p.alive && distP <= radius + p.r && Vision.hasLineOfSight(maze, bx, by, p.x, p.y, radius + 24)) {
+      const dmg = Math.round(playerDmg * Math.max(0.45, 1 - (distP / (radius + p.r)) * 0.55));
+      damagePlayer(dmg, bx, by);
     }
 
-    // Blast damage to player (only if not shielded by a solid maze wall!)
-    if (p.alive && distP <= e.blastRadius + p.r && Vision.hasLineOfSight(maze, e.x, e.y, p.x, p.y, e.blastRadius + 24)) {
-      const dmg = Math.round(35 * Math.max(0.45, 1 - (distP / (e.blastRadius + p.r)) * 0.55));
-      damagePlayer(dmg, e.x, e.y);
-    }
-
-    // Chain-reaction blast damage to ALL other nearby enemies in LOS!
+    // 2) Blast damage + chain reaction to enemies!
     for (let i = 0; i < G.enemies.length; i++) {
       const other = G.enemies[i];
-      if (other === e || other.dead) continue;
-      const d = Math.hypot(other.x - e.x, other.y - e.y);
-      if (d <= e.blastRadius + other.r && Vision.hasLineOfSight(maze, e.x, e.y, other.x, other.y, e.blastRadius + 24)) {
+      if (other.dead) continue;
+      const d = Math.hypot(other.x - bx, other.y - by);
+      if (d <= radius + other.r && Vision.hasLineOfSight(maze, bx, by, other.x, other.y, radius + 24)) {
         if (other.kind === 'tnt') {
-          // Chain-detonate neighboring TNT Walkers rapidly!
           other.armed = true;
-          other.fuseTimer = Math.min(other.fuseTimer, 0.12);
+          other.fuseTimer = Math.min(other.fuseTimer, 0.11);
         } else {
-          damageEnemy(other, 45, e.x, e.y, true);
+          damageEnemy(other, enemyDmg, bx, by, true);
+        }
+      }
+    }
+
+    // 3) Blast damage + physics shove + chain detonation to props (barrels, crates, urns)!
+    for (let i = 0; i < G.props.length; i++) {
+      const pr = G.props[i];
+      if (pr.dead) continue;
+      const d = Math.hypot(pr.x - bx, pr.y - by);
+      if (d <= radius + pr.r && Vision.hasLineOfSight(maze, bx, by, pr.x, pr.y, radius + 24)) {
+        const a = Math.atan2(pr.y - by, pr.x - bx);
+        pr.vx += Math.cos(a) * 160;
+        pr.vy += Math.sin(a) * 160;
+        if (pr.kind === 'barrel') {
+          pr.ignited = true;
+          pr.fuseTimer = Math.min(pr.fuseTimer, 0.13);
+        } else {
+          damageProp(pr, enemyDmg, bx, by, true);
         }
       }
     }
   }
 
+  function detonateTnt(e, triggeredByShot = false) {
+    if (e.dead) return;
+    e.dead = true;
+
+    const light = lighting.sampleSpriteLight(e.x, e.y);
+    const tntCanvas = Sprites.getTntWalkerCanvas(0, true, 1, light);
+    destruction.shatterSprite(tntCanvas, e.x, e.y, e.vx, e.vy, 165, 8, (v) => SFX.debrisBounce(v));
+
+    if (triggeredByShot) {
+      G.kills.tnt++;
+      G.score += e.score;
+      addFloat(e.x, e.y - 14, `+${e.score} BOOM!`, '#ffca54');
+      if (G.score > save.bestScore) { save.bestScore = G.score; persistSave(); }
+    }
+
+    applyBlastWave(e.x, e.y, e.blastRadius, 48, 34, 1.05);
+  }
+
+  function detonateBarrel(pr, byPlayer = true) {
+    if (pr.dead) return;
+    pr.dead = true;
+
+    const light = lighting.sampleSpriteLight(pr.x, pr.y);
+    const bCanvas = Sprites.getTntBarrelCanvas(true, light);
+    destruction.shatterSprite(bCanvas, pr.x, pr.y, pr.vx, pr.vy, 175, 8, (v) => SFX.debrisBounce(v));
+
+    if (byPlayer) {
+      G.score += 40;
+      addFloat(pr.x, pr.y - 12, 'KABOOM!', '#ffbe48');
+      if (G.score > save.bestScore) { save.bestScore = G.score; persistSave(); }
+    }
+
+    applyBlastWave(pr.x, pr.y, pr.blastRadius, 54, 32, 1.2);
+  }
+
+  function damageProp(pr, dmg, srcX, srcY, fromBlast = false) {
+    if (pr.dead) return;
+    const p = G.player;
+    const distP = Math.hypot(pr.x - p.x, pr.y - p.y);
+    const atten = Math.max(0.2, 1 - distP / 320);
+
+    pr.hp -= dmg;
+    pr.hitFlash = 0.11;
+
+    // Knockback impulse when shot!
+    const a = Math.atan2(pr.y - srcY, pr.x - srcX);
+    const kb = pr.kind === 'barrel' ? 42 : 72;
+    pr.vx += Math.cos(a) * kb;
+    pr.vy += Math.sin(a) * kb;
+
+    if (pr.kind === 'barrel') {
+      if (pr.hp <= 0 || fromBlast) {
+        detonateBarrel(pr, true);
+      } else {
+        // First shot ignites a rapid sizzle countdown before exploding!
+        pr.ignited = true;
+        pr.fuseTimer = Math.min(pr.fuseTimer, 0.38);
+        SFX.tntFuse(atten);
+        destruction.spawnBurst(pr.x, pr.y - 8, 8, ['#fff8c4', '#ffaa38', '#ff482c'], 35, 110, 0.12, 0.32, 2);
+      }
+      return;
+    }
+
+    if (pr.kind === 'crate') {
+      if (pr.hp > 0) {
+        SFX.crateHit(atten);
+        destruction.spawnBurst(pr.x, pr.y, 6, ['#e8ba74', '#a86a34', '#5c361c'], 35, 105, 0.12, 0.32, 2);
+        return;
+      }
+      pr.dead = true;
+      const light = lighting.sampleSpriteLight(pr.x, pr.y);
+      const cCanvas = Sprites.getCrateCanvas(1, light);
+      destruction.shatterSprite(cCanvas, pr.x, pr.y, pr.vx, pr.vy, 110, 6, (v) => SFX.debrisBounce(v));
+      destruction.spawnBurst(pr.x, pr.y, 14, ['#f0c882', '#b87638', '#784824', '#8e9eba'], 40, 125, 0.16, 0.44, 2);
+      SFX.crateBreak(atten);
+      G.score += 25;
+      addFloat(pr.x, pr.y - 10, '+25', '#f2be5c');
+      if (G.score > save.bestScore) { save.bestScore = G.score; persistSave(); }
+
+      // Supply crate drop chance for Repair Kit when player is wounded!
+      const dropChance = p.hp < p.maxHp ? 0.24 : 0.08;
+      if (Math.random() < dropChance) {
+        G.pickups.push({ x: pr.x, y: pr.y, life: 24 });
+      }
+      return;
+    }
+
+    // Ceramic Fortress Urn shatters instantly!
+    pr.dead = true;
+    const light = lighting.sampleSpriteLight(pr.x, pr.y);
+    const potC = Sprites.getPotCanvas(light);
+    destruction.shatterSprite(potC, pr.x, pr.y, pr.vx, pr.vy, 95, 5, (v) => SFX.debrisBounce(v));
+    destruction.spawnBurst(pr.x, pr.y, 8, ['#f2d6b6', '#c88e68', '#8a5842'], 30, 95, 0.14, 0.36, 1);
+    SFX.potBreak(atten);
+    G.score += 15;
+    if (G.score > save.bestScore) { save.bestScore = G.score; persistSave(); }
+  }
+
   function damageEnemy(e, dmg, srcX, srcY, fromBlast = false) {
     if (e.dead) return;
     e.hp -= dmg;
-    e.hitFlash = 0.14;
+    e.hitFlash = 0.12;
     e.alertTimer = 7.0;
     e.lastKnownX = G.player.x;
     e.lastKnownY = G.player.y;
@@ -512,16 +717,15 @@
     if (e.hp > 0) {
       SFX.hit(e.kind === 'tank');
       destruction.spawnBurst(
-        e.x, e.y, 5,
-        e.kind === 'tank' ? ['#fff2c0', '#ff8c44', '#c8343e'] :
-        e.kind === 'tnt' ? ['#fff4cc', '#ffae38', '#e4342a'] :
+        e.x, e.y, 6,
+        e.kind === 'tank' ? ['#fff6cc', '#ff9848', '#d43a44'] :
+        e.kind === 'tnt' ? ['#fff6cc', '#ffae38', '#e4342a'] :
         ['#d28cff', '#ff5268', '#543678'],
-        35, 95, 0.12, 0.28, 2
+        35, 100, 0.12, 0.28, 2
       );
       return;
     }
 
-    // Enemy killed!
     if (e.kind === 'tnt') {
       detonateTnt(e, true);
       return;
@@ -535,23 +739,19 @@
       G.score += e.score;
       const hullC = Sprites.getTankHullCanvas('crimson', 0, light, e.hullAngle, true);
       const turC = Sprites.getTankTurretCanvas('crimson', light, e.turretAngle, true, false);
-      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 115, 7, (v) => SFX.debrisBounce(v));
-      destruction.shatterSprite(turC, e.x, e.y, e.vx, e.vy, 130, 5);
-      destruction.stampScorch(e.x, e.y, 16);
-      destruction.spawnShockwave(e.x, e.y, 34, '#ff8e48', 0.24);
-      destruction.spawnBurst(e.x, e.y, 18, ['#fff2c0', '#ff9844', '#e03c48', '#525a72'], 40, 140, 0.2, 0.55, 2);
-      addFlash(e.x, e.y, 92, 1.15, 'warm', 0.20);
-      G.shake = Math.max(G.shake, 4.5);
-      G.hitstop = Math.max(G.hitstop, 0.032);
+      destruction.shatterSprite(hullC, e.x, e.y, e.vx, e.vy, 125, 7, (v) => SFX.debrisBounce(v));
+      destruction.shatterSprite(turC, e.x, e.y, e.vx, e.vy, 140, 5);
+      destruction.spawnPixelExplosion(e.x, e.y, 0.72);
+      addFlash(e.x, e.y, 115, 1.3, 'warm', 0.24);
+      G.shake = Math.max(G.shake, 5.2);
+      G.hitstop = Math.max(G.hitstop, 0.036);
       SFX.kill('tank');
       addFloat(e.x, e.y - 12, `+${e.score}`, '#f2be5c');
 
-      // Occasional survival repair crate from destroyed Enemy Tanks when player is wounded
       if (G.player.hp < G.player.maxHp && Math.random() < 0.35) {
         G.pickups.push({ x: e.x, y: e.y, life: 22 });
       }
     } else {
-      // Stalker Spider death
       G.kills.spider++;
       G.score += e.score;
       const spC = Sprites.getSpiderCanvas(0, false, light, e.angle);
@@ -569,7 +769,6 @@
     }
   }
 
-  // Alert nearby enemies when a loud shot or explosion rings through the corridors
   function alertEnemiesBySound(wx, wy, radius) {
     for (let i = 0; i < G.enemies.length; i++) {
       const e = G.enemies[i];
@@ -597,7 +796,6 @@
     const muzzleX = p.x + dirX * 15;
     const muzzleY = p.y + dirY * 15;
 
-    // Tiny recoil pushback on tank hull
     p.vx -= dirX * 26;
     p.vy -= dirY * 26;
 
@@ -662,7 +860,6 @@
     p.invuln = Math.max(0, p.invuln - dt);
     p.recoil = Math.max(0, p.recoil - dt * 18);
 
-    // Movement input
     let ix = 0;
     let iy = 0;
     if (G.keys.KeyW || G.keys.ArrowUp) iy -= 1;
@@ -682,11 +879,9 @@
       const len = Math.hypot(ix, iy);
       ix /= len;
       iy /= len;
-      const targetVx = ix * moveSpeed;
-      const targetVy = iy * moveSpeed;
       const accel = Math.min(1, dt * 13);
-      p.vx += (targetVx - p.vx) * accel;
-      p.vy += (targetVy - p.vy) * accel;
+      p.vx += (ix * moveSpeed - p.vx) * accel;
+      p.vy += (iy * moveSpeed - p.vy) * accel;
       p.hullAngle = angleLerp(p.hullAngle, Math.atan2(iy, ix), dt * 12);
     } else {
       const damp = Math.pow(0.0008, dt);
@@ -708,7 +903,6 @@
       destruction.stampTread(p.x, p.y, p.hullAngle);
     }
 
-    // Turret aims smoothly at mouse world position
     const mouseWorldX = G.camX + G.mouseX;
     const mouseWorldY = G.camY + G.mouseY;
     p.turretAngle = Math.atan2(mouseWorldY - p.y, mouseWorldX - p.x);
@@ -717,13 +911,208 @@
       firePlayerCannon();
     }
 
-    // Track deepest distance from Sanctuary spawn (in meters!)
     const distM = Math.floor(Math.hypot(p.x - maze.spawnPos.x, p.y - maze.spawnPos.y) / (TILE * 0.5));
     if (distM > G.maxDepthM) {
       G.maxDepthM = distM;
       if (G.maxDepthM > save.bestDepth) {
         save.bestDepth = G.maxDepthM;
         persistSave();
+      }
+    }
+  }
+
+  // =========================================================================
+  // INTERACTIVE PROPS PHYSICS (Pushable Crates, Rollable Barrels, Smashable Urns!)
+  // =========================================================================
+  function updateProps(dt) {
+    const p = G.player;
+    const pSpd = Math.hypot(p.vx, p.vy);
+
+    // 1) Update prop timers, velocities & wall sliding
+    for (let i = G.props.length - 1; i >= 0; i--) {
+      const pr = G.props[i];
+      if (pr.dead) {
+        G.props.splice(i, 1);
+        continue;
+      }
+
+      pr.hitFlash = Math.max(0, pr.hitFlash - dt);
+
+      // Ignited TNT Barrel sizzling countdown -> KABOOM!
+      if (pr.kind === 'barrel' && pr.ignited) {
+        pr.fuseTimer -= dt;
+        if (Math.random() < 0.6) {
+          destruction.spawnBurst(pr.x, pr.y - 9, 1, ['#fffbe0', '#ffba38', '#ff482c'], 15, 48, 0.08, 0.22, 1);
+        }
+        if (pr.fuseTimer <= 0) {
+          detonateBarrel(pr, true);
+          continue;
+        }
+      }
+
+      const oldX = pr.x;
+      const oldY = pr.y;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+      const hitWall = maze.resolveCircleWalls(pr, pr.r);
+      if (hitWall) {
+        pr.vx *= 0.45;
+        pr.vy *= 0.45;
+      }
+
+      const friction = pr.kind === 'barrel' ? 0.002 : 0.004;
+      const damp = Math.pow(friction, dt);
+      pr.vx *= damp;
+      pr.vy *= damp;
+
+      // Subtle wood-dust / floor scrape particles while being pushed!
+      const moved = Math.hypot(pr.x - oldX, pr.y - oldY);
+      if (moved > 0.25 && pr.kind === 'crate') {
+        pr.dustDist = (pr.dustDist || 0) + moved;
+        if (pr.dustDist >= 10) {
+          pr.dustDist = 0;
+          destruction.spawnBurst(pr.x, pr.y + 5, 2, ['#725848', '#4c3a44'], 8, 26, 0.14, 0.28, 1);
+        }
+      }
+
+      // Fast Dash-launched crate slamming into an enemy deals impact knockback & damage!
+      const prSpd = Math.hypot(pr.vx, pr.vy);
+      if (pr.kind === 'crate' && prSpd > 115) {
+        for (let j = 0; j < G.enemies.length; j++) {
+          const e = G.enemies[j];
+          if (e.dead) continue;
+          if (Math.hypot(e.x - pr.x, e.y - pr.y) < e.r + pr.r) {
+            damageEnemy(e, 12, pr.x, pr.y, false);
+            pr.vx *= 0.35;
+            pr.vy *= 0.35;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2) Player Tank pushing Crates & Barrels (and smashing Ceramic Urns!)
+    if (p.alive) {
+      for (let i = 0; i < G.props.length; i++) {
+        const pr = G.props[i];
+        if (pr.dead) continue;
+        const dx = pr.x - p.x;
+        const dy = pr.y - p.y;
+        const minD = p.r + pr.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD || d2 < 0.0001) continue;
+
+        if (pr.kind === 'pot') {
+          damageProp(pr, 10, p.x, p.y, false);
+          continue;
+        }
+
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const ny = dy / d;
+        const overlap = minD - d;
+
+        // Push prop strongly forward & slightly cushion player tank based on prop mass!
+        const propShare = pr.kind === 'barrel' ? 0.68 : 0.80;
+        pr.x += nx * overlap * propShare;
+        pr.y += ny * overlap * propShare;
+        p.x -= nx * overlap * (1 - propShare);
+        p.y -= ny * overlap * (1 - propShare);
+
+        // Transfer tank momentum cleanly (Dash launches crates & barrels like a ram!)
+        const dashMul = p.dashTime > 0 ? 1.85 : 1.0;
+        const pushSpd = Math.max(58, pSpd * 1.15) * dashMul / pr.mass;
+        pr.vx = nx * pushSpd + p.vx * 0.35;
+        pr.vy = ny * pushSpd + p.vy * 0.35;
+
+        if (pSpd > 24) SFX.propSlide(pr.kind === 'barrel');
+
+        // Re-resolve against maze walls so player can't crush a prop into a wall!
+        const blocked = maze.resolveCircleWalls(pr, pr.r);
+        if (blocked) {
+          // Push player cleanly back out of trapped prop
+          const dx2 = p.x - pr.x;
+          const dy2 = p.y - pr.y;
+          const dNow = Math.hypot(dx2, dy2) || 1;
+          if (dNow < minD) {
+            p.x = pr.x + (dx2 / dNow) * minD;
+            p.y = pr.y + (dy2 / dNow) * minD;
+            maze.resolveCircleWalls(p, p.r);
+          }
+        }
+      }
+    }
+
+    // 3) Prop-vs-Prop chain pushing (push one crate into another crate or TNT barrel!)
+    for (let i = 0; i < G.props.length; i++) {
+      const a = G.props[i];
+      if (a.dead) continue;
+      for (let j = i + 1; j < G.props.length; j++) {
+        const b = G.props[j];
+        if (b.dead) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minD = a.r + b.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD || d2 < 0.0001) continue;
+
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const ny = dy / d;
+        const pen = (minD - d) * 0.5;
+        a.x -= nx * pen;
+        a.y -= ny * pen;
+        b.x += nx * pen;
+        b.y += ny * pen;
+
+        // Momentum exchange along collision normal
+        const rvx = a.vx - b.vx;
+        const rvy = a.vy - b.vy;
+        const vn = rvx * nx + rvy * ny;
+        if (vn > 0) {
+          const imp = vn * 0.65;
+          a.vx -= nx * imp * 0.45;
+          a.vy -= ny * imp * 0.45;
+          b.vx += nx * imp * 0.85;
+          b.vy += ny * imp * 0.85;
+        }
+        maze.resolveCircleWalls(a, a.r);
+        maze.resolveCircleWalls(b, b.r);
+      }
+    }
+
+    // 4) Enemy-vs-Prop solid interaction (enemies shove crates slightly or break pots!)
+    for (let i = 0; i < G.enemies.length; i++) {
+      const e = G.enemies[i];
+      if (e.dead) continue;
+      for (let j = 0; j < G.props.length; j++) {
+        const pr = G.props[j];
+        if (pr.dead) continue;
+        const dx = pr.x - e.x;
+        const dy = pr.y - e.y;
+        const minD = e.r + pr.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD || d2 < 0.0001) continue;
+
+        if (pr.kind === 'pot' && e.kind === 'tank') {
+          damageProp(pr, 10, e.x, e.y, false);
+          continue;
+        }
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const ny = dy / d;
+        const overlap = minD - d;
+        const share = e.kind === 'tank' ? 0.65 : 0.25;
+        pr.x += nx * overlap * share;
+        pr.y += ny * overlap * share;
+        e.x -= nx * overlap * (1 - share);
+        e.y -= ny * overlap * (1 - share);
+        if (e.kind === 'tank') {
+          pr.vx += nx * 38;
+          pr.vy += ny * 38;
+        }
+        maze.resolveCircleWalls(pr, pr.r);
+        maze.resolveCircleWalls(e, e.r);
       }
     }
   }
@@ -778,7 +1167,6 @@
         e.lastKnownY = p.y;
       }
 
-      // Compute corner-navigating chase target via bounded BFS when hunting around walls
       let chaseX = e.lastKnownX;
       let chaseY = e.lastKnownY;
       if (!seesPlayer && e.alertTimer > 0) {
@@ -795,15 +1183,12 @@
       const oldX = e.x;
       const oldY = e.y;
 
-      // ---------------------------------------------------------------------
-      // UNIT 1: ENEMY TANK (Armored Tactical Artillery + Laser Telegraph)
-      // ---------------------------------------------------------------------
+      // UNIT 1: ENEMY TANK
       if (e.kind === 'tank') {
         e.fireCd = Math.max(0, e.fireCd - dt);
         e.recoil = Math.max(0, e.recoil - dt * 16);
 
         if (e.telegraph > 0) {
-          // Locking on & telegraphing crisp red laser sight before firing!
           e.telegraph -= dt;
           e.vx *= Math.pow(0.01, dt);
           e.vy *= Math.pow(0.01, dt);
@@ -813,7 +1198,6 @@
           e.turretAngle = e.telegraphAngle;
 
           if (e.telegraph <= 0) {
-            // Fire Crimson Artillery Shell!
             const dirX = Math.cos(e.turretAngle);
             const dirY = Math.sin(e.turretAngle);
             const mx = e.x + dirX * 15;
@@ -839,7 +1223,6 @@
           const aimA = Math.atan2(p.y - e.y, p.x - e.x);
           e.turretAngle = angleLerp(e.turretAngle, aimA, dt * 6.5);
 
-          // Maintain ideal mid-range corridor firing distance (75..130px)
           if (distP > 125) {
             const moveA = steerToward(e, p.x, p.y, e.speed, dt);
             e.hullAngle = angleLerp(e.hullAngle, moveA, dt * 7);
@@ -860,7 +1243,6 @@
           e.hullAngle = angleLerp(e.hullAngle, moveA, dt * 7);
           e.turretAngle = angleLerp(e.turretAngle, moveA, dt * 5);
         } else {
-          // Calm corridor patrol
           e.patrolWait -= dt;
           if (!e.patrolTarget || Math.hypot(e.patrolTarget.x - e.x, e.patrolTarget.y - e.y) < 8) {
             e.vx *= Math.pow(0.01, dt);
@@ -888,19 +1270,15 @@
         }
       }
 
-      // ---------------------------------------------------------------------
-      // UNIT 2: TNT WALKER (TNT Block with Animated Legs + Armed Detonation!)
-      // ---------------------------------------------------------------------
+      // UNIT 2: TNT WALKER
       else if (e.kind === 'tnt') {
         e.sparkTimer += dt * (e.armed ? 18 : 8);
 
-        // Emit tiny orange-gold fuse sparks as it runs!
         if (Math.random() < (e.armed ? 0.55 : 0.16) && seesPlayer) {
           destruction.spawnBurst(e.x + 5, e.y - 12, 1, ['#fffbe0', '#ffba42', '#ff5228'], 12, 42, 0.08, 0.22, 1);
         }
 
         if (e.armed) {
-          // Crouches & vibrates rapidly with loud fuse hiss before exploding!
           e.vx *= Math.pow(0.002, dt);
           e.vy *= Math.pow(0.002, dt);
           e.fuseTimer -= dt;
@@ -909,7 +1287,6 @@
             continue;
           }
         } else if (seesPlayer && distP < 38) {
-          // Close enough! Lock legs & ignite armed fuse countdown!
           e.armed = true;
           e.fuseTimer = e.fuseMax;
           SFX.tntFuse(Math.max(0.25, 1 - distP / 260));
@@ -919,7 +1296,6 @@
         } else if (e.alertTimer > 0 && Math.hypot(e.lastKnownX - e.x, e.lastKnownY - e.y) > 12) {
           steerToward(e, chaseX, chaseY, e.speed * 0.92, dt);
         } else {
-          // Restless scuttle patrol
           e.patrolWait -= dt;
           if (!e.patrolTarget || Math.hypot(e.patrolTarget.x - e.x, e.patrolTarget.y - e.y) < 8) {
             e.vx *= Math.pow(0.01, dt);
@@ -939,9 +1315,7 @@
         e.walkDist += Math.hypot(e.x - oldX, e.y - oldY);
       }
 
-      // ---------------------------------------------------------------------
-      // UNIT 3: STALKER SPIDER (Fast 8-Legged Corridor Hunter + Pounce Lunge!)
-      // ---------------------------------------------------------------------
+      // UNIT 3: STALKER SPIDER
       else {
         e.lungeCd = Math.max(0, e.lungeCd - dt);
         e.biteCd = Math.max(0, e.biteCd - dt);
@@ -955,7 +1329,6 @@
           e.angle = angleLerp(e.angle, toA, dt * 14);
           steerToward(e, p.x, p.y, e.speed, dt);
 
-          // Explosive forward pounce lunge when closing the gap!
           if (e.lungeCd <= 0 && distP < 74 && distP > 22) {
             e.lungeTime = 0.20;
             e.lungeCd = 1.35 + Math.random() * 0.4;
@@ -967,7 +1340,6 @@
           const moveA = steerToward(e, chaseX, chaseY, e.speed * 0.94, dt);
           e.angle = angleLerp(e.angle, moveA, dt * 12);
         } else {
-          // Skittering dark corridor patrol
           e.patrolWait -= dt;
           if (!e.patrolTarget || Math.hypot(e.patrolTarget.x - e.x, e.patrolTarget.y - e.y) < 8) {
             e.vx *= Math.pow(0.01, dt);
@@ -987,11 +1359,9 @@
         maze.resolveCircleWalls(e, e.r);
         e.walkDist += Math.hypot(e.x - oldX, e.y - oldY);
 
-        // Melee bite contact against Player Tank!
         if (p.alive && e.biteCd <= 0 && Math.hypot(p.x - e.x, p.y - e.y) < e.r + p.r + 1) {
           damagePlayer(14, e.x, e.y);
           e.biteCd = 0.65;
-          // Spider recoils slightly off armored hull
           const bounceA = Math.atan2(e.y - p.y, e.x - p.x);
           e.vx = Math.cos(bounceA) * 95;
           e.vy = Math.sin(bounceA) * 95;
@@ -1000,7 +1370,7 @@
       }
     }
 
-    // Gentle enemy-vs-enemy separation so units don't overlap on the same pixel
+    // Gentle enemy-vs-enemy separation
     for (let i = 0; i < G.enemies.length; i++) {
       const a = G.enemies[i];
       if (a.dead) continue;
@@ -1039,7 +1409,6 @@
         continue;
       }
 
-      // Sub-step high-speed shells so they never tunnel through thin corners
       const steps = 2;
       const sdt = dt / steps;
       let hit = false;
@@ -1060,6 +1429,18 @@
           SFX.wallHit(Math.max(0.15, 1 - distP / 300));
           break;
         }
+
+        // Bullets hit interactive props (Crates act as destructible cover, Barrels ignite/explode!)
+        for (let k = 0; k < G.props.length; k++) {
+          const pr = G.props[k];
+          if (pr.dead) continue;
+          if (Math.hypot(b.x - pr.x, b.y - pr.y) < pr.r + b.r) {
+            damageProp(pr, b.dmg, b.x, b.y, false);
+            hit = true;
+            break;
+          }
+        }
+        if (hit) break;
 
         if (b.fromEnemy) {
           if (p.alive && Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r) {
@@ -1104,13 +1485,11 @@
       }
     }
 
-    // Transient light flashes
     for (let i = G.flashes.length - 1; i >= 0; i--) {
       G.flashes[i].life -= dt;
       if (G.flashes[i].life <= 0) G.flashes.splice(i, 1);
     }
 
-    // Floating combat numbers
     for (let i = G.floats.length - 1; i >= 0; i--) {
       const f = G.floats[i];
       f.life -= dt;
@@ -1120,16 +1499,16 @@
   }
 
   // =========================================================================
-  // MAIN RAYCAST-OCCLUDED RENDERING PIPELINE (ZERO VISION PAST WALLS!)
+  // SILKY-SMOOTH GLITCH-FREE RAYCAST RENDERING PIPELINE
   // =========================================================================
-  function buildVisibilityClipPath(poly, camX, camY) {
-    ctx.beginPath();
+  function tracePoly(targetCtx, poly, camX, camY) {
+    targetCtx.beginPath();
     if (!poly || poly.length < 3) return;
-    ctx.moveTo(poly[0].x - camX, poly[0].y - camY);
+    targetCtx.moveTo(poly[0].x - camX, poly[0].y - camY);
     for (let i = 1; i < poly.length; i++) {
-      ctx.lineTo(poly[i].x - camX, poly[i].y - camY);
+      targetCtx.lineTo(poly[i].x - camX, poly[i].y - camY);
     }
-    ctx.closePath();
+    targetCtx.closePath();
   }
 
   function renderGame() {
@@ -1139,22 +1518,20 @@
     const camX = Math.round(G.camX + shakeX);
     const camY = Math.round(G.camY + shakeY);
 
-    // Compute exact raycast visibility polygon from Player Tank center!
+    // Exact 2D raycast visibility polygon (zero wraparound tears!)
     G.vis = Vision.computeVisibility(maze, p.x, p.y, 315);
     const vis = G.vis;
 
     // -----------------------------------------------------------------------
-    // 1) Prepare 4×4 Bayer Dynamic Lights (STRICTLY LOS-checked!)
+    // 1) World-Locked 4×4 Bayer Dynamic Lights (STRICTLY LOS-checked!)
     // -----------------------------------------------------------------------
     lighting.beginFrame(camX, camY);
 
     if (p.alive) {
-      // Warm close lantern aura around tank + directional cyan-white turret headlamp beam!
-      lighting.addLight(p.x, p.y, 92, lighting.duskMode ? 0.92 : 0.45, 'warm');
-      lighting.addConeLight(p.x, p.y, p.turretAngle, 0.54, 215, lighting.duskMode ? 1.02 : 0.42, 'cool');
+      lighting.addLight(p.x, p.y, 94, lighting.duskMode ? 0.94 : 0.45, 'warm');
+      lighting.addConeLight(p.x, p.y, p.turretAngle, 0.55, 220, lighting.duskMode ? 1.04 : 0.42, 'cool');
     }
 
-    // Add flickering wall braziers ONLY if inside player's live line of sight!
     const minCx = floorDiv(Math.floor(camX / TILE) - 1, CHUNK_TILES);
     const maxCx = floorDiv(Math.floor((camX + VIEW_W) / TILE) + 1, CHUNK_TILES);
     const minCy = floorDiv(Math.floor(camY / TILE) - 1, CHUNK_TILES);
@@ -1173,20 +1550,26 @@
       }
     }
 
-    // Add visible enemy light emitters (TNT sizzling fuse glow + Enemy Tank telegraph glow)
+    // Visible ignited barrel & enemy glow emitters
+    for (let i = 0; i < G.props.length; i++) {
+      const pr = G.props[i];
+      if (!pr.dead && pr.kind === 'barrel' && pr.ignited && Vision.hasLineOfSight(maze, p.x, p.y, pr.x, pr.y, 270)) {
+        lighting.addLight(pr.x, pr.y - 6, 72, 0.95 + Math.sin(G.time * 46) * 0.35, 'warm');
+      }
+    }
+
     for (let i = 0; i < G.enemies.length; i++) {
       const e = G.enemies[i];
       if (e.dead) continue;
       if (!Vision.isEntityVisible(maze, p.x, p.y, e.x, e.y, e.r)) continue;
       if (e.kind === 'tnt') {
         const pulse = e.armed ? (0.85 + Math.sin(G.time * 42) * 0.35) : (0.34 + flick * 0.5);
-        lighting.addLight(e.x + 4, e.y - 10, e.armed ? 68 : 42, pulse, 'warm');
+        lighting.addLight(e.x + 4, e.y - 10, e.armed ? 72 : 42, pulse, 'warm');
       } else if (e.kind === 'tank' && e.telegraph > 0) {
         lighting.addLight(e.x, e.y, 44, 0.55, 'warm');
       }
     }
 
-    // Visible bullet lights
     for (let i = 0; i < G.bullets.length; i++) {
       const b = G.bullets[i];
       if (Vision.hasLineOfSight(maze, p.x, p.y, b.x, b.y, 290)) {
@@ -1194,23 +1577,30 @@
       }
     }
 
-    // Visible muzzle / explosion flashes
     for (let i = 0; i < G.flashes.length; i++) {
       const fl = G.flashes[i];
-      if (Vision.hasLineOfSight(maze, p.x, p.y, fl.x, fl.y, 310)) {
+      if (Vision.hasLineOfSight(maze, p.x, p.y, fl.x, fl.y, 320)) {
         const k = fl.life / fl.maxLife;
         lighting.addLight(fl.x, fl.y, fl.r, fl.intensity * k, fl.channel);
       }
     }
 
+    // Hot fireball plumes cast live flickering firelight onto nearby corridor walls!
+    for (let i = 0; i < destruction.plumes.length; i++) {
+      const pl = destruction.plumes[i];
+      if (pl.delay > 0) continue;
+      const t = pl.age / pl.life;
+      if (t < 0.42 && Vision.hasLineOfSight(maze, p.x, p.y, pl.x, pl.y, 300)) {
+        lighting.addLight(pl.x, pl.y, 58, (1 - t / 0.42) * 0.55, 'warm');
+      }
+    }
+
     // -----------------------------------------------------------------------
-    // 2) Clear Viewport to Pure Unseen Darkness (#090612)
+    // 2) Clear Viewport to Pure Darkness (#090612) + Faint Explored Wall Memory
     // -----------------------------------------------------------------------
     ctx.fillStyle = '#090612';
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
 
-    // Subtle dim static memory silhouette of previously-explored walls ONLY
-    // (Zero enemy info, zero floor info — just faint spatial orientation!)
     const startTx = Math.floor(camX / TILE) - 1;
     const endTx = Math.floor((camX + VIEW_W) / TILE) + 1;
     const startTy = Math.floor(camY / TILE) - 1;
@@ -1219,26 +1609,26 @@
     for (let ty = startTy; ty <= endTy; ty++) {
       for (let tx = startTx; tx <= endTx; tx++) {
         const tk = `${tx},${ty}`;
-        if (!maze.explored.has(tk) || vis.visibleWalls.has(tk)) continue;
+        if (!maze.explored.has(tk)) continue;
         if (!maze.isWall(tx, ty)) continue;
         const sx = tx * TILE - camX;
         const sy = ty * TILE - camY;
-        ctx.fillStyle = '#130e1d';
+        ctx.fillStyle = '#120d1c';
         ctx.fillRect(sx, sy, TILE, TILE);
-        ctx.fillStyle = '#1d152a';
+        ctx.fillStyle = '#1b1428';
         ctx.fillRect(sx + 1, sy + 1, TILE - 2, 1);
       }
     }
 
     // -----------------------------------------------------------------------
-    // 3) STRICT RAYCAST CLIPPED PASS: Floor, Decals, Pickups, Enemies, Player, Bullets!
-    //    NOTHING outside vis.poly can EVER render — impossible to see past walls!
+    // 3) STRICT RAYCAST CLIPPED PASS (ZERO VISION PAST WALLS!)
+    //    Floor, Decals, Props, Enemies, Player, Bullets, & Pixel Explosions!
     // -----------------------------------------------------------------------
     ctx.save();
-    buildVisibilityClipPath(vis.poly, camX, camY);
+    tracePoly(ctx, vis.poly, camX, camY);
     ctx.clip();
 
-    // 3a. Masonry floor & persistent chunk decals
+    // 3a. Masonry floor, persistent chunk decals & flickering braziers
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
         const ch = maze.getChunk(cx, cy);
@@ -1247,7 +1637,6 @@
         ctx.drawImage(ch.floorCanvas, dx, dy);
         ctx.drawImage(ch.decalCanvas, dx, dy);
 
-        // Render wall/floor braziers (glowing flame ember on torch positions)
         for (let t = 0; t < ch.torches.length; t++) {
           const tr = ch.torches[t];
           const tx = Math.round(tr.x - camX);
@@ -1278,7 +1667,36 @@
       ctx.drawImage(medCanvas, sx - 7, sy - 7);
     }
 
-    // 3c. 3 Distinct Enemy Units (STRICTLY LOS-gated + visPoly clipped!)
+    // 3c. Interactive Map Props (TNT Barrels, Pushable Wooden Crates, Ceramic Urns!)
+    for (let i = 0; i < G.props.length; i++) {
+      const pr = G.props[i];
+      if (pr.dead) continue;
+      if (!Vision.isEntityVisible(maze, p.x, p.y, pr.x, pr.y, pr.r)) continue;
+      const sx = Math.round(pr.x - camX);
+      const sy = Math.round(pr.y - camY);
+      if (sx < -24 || sx > VIEW_W + 24 || sy < -24 || sy > VIEW_H + 24) continue;
+
+      let light = lighting.sampleSpriteLight(pr.x, pr.y);
+      if (pr.hitFlash > 0) light = { ...light, intensity: 1.6 };
+
+      if (pr.kind === 'barrel') {
+        const flashOn = pr.ignited && ((Math.floor(G.time * 26) & 1) === 0);
+        const jx = pr.ignited ? Math.round((Math.random() * 2 - 1) * 1.4) : 0;
+        lighting.drawPixelShadow(ctx, sx, sy + 4, 8, 5, light);
+        const bc = Sprites.getTntBarrelCanvas(flashOn, light);
+        ctx.drawImage(bc, sx - (bc.width >> 1) + jx, sy - (bc.height >> 1) - 1);
+      } else if (pr.kind === 'crate') {
+        lighting.drawPixelShadow(ctx, sx, sy + 3, 9, 5, light);
+        const cc = Sprites.getCrateCanvas(pr.hp < pr.maxHp ? 1 : 0, light);
+        ctx.drawImage(cc, sx - (cc.width >> 1), sy - (cc.height >> 1));
+      } else {
+        lighting.drawPixelShadow(ctx, sx, sy + 3, 5, 3, light);
+        const pc = Sprites.getPotCanvas(light);
+        ctx.drawImage(pc, sx - (pc.width >> 1), sy - (pc.height >> 1));
+      }
+    }
+
+    // 3d. 3 Distinct Enemy Units (STRICTLY LOS-gated + visPoly clipped!)
     for (let i = 0; i < G.enemies.length; i++) {
       const e = G.enemies[i];
       if (e.dead) continue;
@@ -1288,10 +1706,10 @@
       const sy = Math.round(e.y - camY);
       if (sx < -32 || sx > VIEW_W + 32 || sy < -32 || sy > VIEW_H + 32) continue;
 
-      const light = lighting.sampleSpriteLight(e.x, e.y);
+      let light = lighting.sampleSpriteLight(e.x, e.y);
+      if (e.hitFlash > 0) light = { ...light, intensity: 1.75 };
 
       if (e.kind === 'tank') {
-        // Crisp pure-pixel red laser sight telegraph (stops cleanly at maze walls!)
         if (e.telegraph > 0) {
           const dirX = Math.cos(e.telegraphAngle);
           const dirY = Math.sin(e.telegraphAngle);
@@ -1321,7 +1739,6 @@
         ctx.drawImage(turC, -11 - Math.round(e.recoil), -(turC.height >> 1));
         ctx.restore();
       } else if (e.kind === 'tnt') {
-        // Draw crisp pixel blast-radius warning ring when armed!
         if (e.armed) {
           const progress = 1 - e.fuseTimer / e.fuseMax;
           const r = Math.round(e.blastRadius * (0.45 + progress * 0.55));
@@ -1340,7 +1757,6 @@
         const tntC = Sprites.getTntWalkerCanvas(wf, e.armed, sf, light);
         ctx.drawImage(tntC, Math.round(sx - (tntC.width >> 1) + jitterX), Math.round(sy - (tntC.height >> 1) - 2));
       } else {
-        // Stalker Spider
         lighting.drawPixelShadow(ctx, sx, sy, 10, 7, light);
         const wf = Math.floor(e.walkDist * 0.42) & 3;
         const spC = Sprites.getSpiderCanvas(wf, e.lungeTime > 0, light, e.angle);
@@ -1351,11 +1767,6 @@
         ctx.restore();
       }
 
-      // Brief crisp white hit flash ring + miniature HP bar when damaged
-      if (e.hitFlash > 0) {
-        ctx.fillStyle = 'rgba(255, 252, 232, 0.55)';
-        ctx.fillRect(sx - 6, sy - 6, 12, 12);
-      }
       if (e.hp < e.maxHp && e.hp > 0) {
         const bw = 18;
         const bx = sx - 9;
@@ -1367,7 +1778,7 @@
       }
     }
 
-    // 3d. Player Emerald Tank
+    // 3e. Player Emerald Tank
     if (p.alive) {
       const psx = Math.round(p.x - camX);
       const psy = Math.round(p.y - camY);
@@ -1394,7 +1805,7 @@
       ctx.restore();
     }
 
-    // 3e. Projectiles (strictly inside visPoly)
+    // 3f. Projectiles (strictly inside visPoly)
     const pProj = Sprites.getProjectileCanvas(false);
     const eProj = Sprites.getProjectileCanvas(true);
     for (let i = 0; i < G.bullets.length; i++) {
@@ -1410,15 +1821,21 @@
       ctx.restore();
     }
 
-    // 3f. Voronoi Shards, Shockwaves & Sparks (strictly inside visPoly!)
+    // 3g. Immersive Pixel Explosions, Fireball Plumes, Voronoi Shards & Embers!
     destruction.renderWorld(ctx, camX, camY, VIEW_W, VIEW_H);
 
     ctx.restore(); // END STRICT visPoly CLIP
 
     // -----------------------------------------------------------------------
-    // 4) Draw Directly-Seen Exposed Wall Blocks (Crisp Normal-Mapped Amber Bricks!)
-    //    Only wall tiles bounding your live sightline appear — nothing past them!
+    // 4) EXACT CRISP ARCHITECTURAL WALL REVEAL (ZERO POPPING, ZERO CURVED BITES!)
+    //    Blits every analytically edge-hit wall block as crisp square Nexus Tank
+    //    amber masonry, and builds an exact mask for the world-locked lighting!
     // -----------------------------------------------------------------------
+    wallMaskCtx.clearRect(0, 0, VIEW_W, VIEW_H);
+    tracePoly(wallMaskCtx, vis.poly, camX, camY);
+    wallMaskCtx.fillStyle = '#ffffff';
+    wallMaskCtx.fill();
+
     vis.visibleWalls.forEach((tk) => {
       const parts = tk.split(',');
       const tx = Number(parts[0]);
@@ -1433,31 +1850,20 @@
       const lx = ((tx % CHUNK_TILES) + CHUNK_TILES) % CHUNK_TILES;
       const ly = ((ty % CHUNK_TILES) + CHUNK_TILES) % CHUNK_TILES;
       ctx.drawImage(ch.wallCanvas, lx * TILE, ly * TILE, TILE, TILE, sx, sy, TILE, TILE);
+      wallMaskCtx.fillRect(sx, sy, TILE, TILE);
     });
 
     // -----------------------------------------------------------------------
-    // 5) Crisp 4×4 Bayer-Dithered Dynamic Lighting Overlay (clipped to sight + exposed walls!)
+    // 5) WORLD-LOCKED 4×4 BAYER DYNAMIC LIGHTING OVERLAY (MASKED TO SIGHT + WALLS!)
+    //    Zero shimmer, zero boiling dither, zero light leaking past walls!
     // -----------------------------------------------------------------------
-    ctx.save();
-    ctx.beginPath();
-    if (vis.poly && vis.poly.length >= 3) {
-      ctx.moveTo(vis.poly[0].x - camX, vis.poly[0].y - camY);
-      for (let i = 1; i < vis.poly.length; i++) {
-        ctx.lineTo(vis.poly[i].x - camX, vis.poly[i].y - camY);
-      }
-      ctx.closePath();
-    }
-    vis.visibleWalls.forEach((tk) => {
-      const parts = tk.split(',');
-      const sx = Number(parts[0]) * TILE - camX;
-      const sy = Number(parts[1]) * TILE - camY;
-      if (sx + TILE >= 0 && sx <= VIEW_W && sy + TILE >= 0 && sy <= VIEW_H) {
-        ctx.rect(sx, sy, TILE, TILE);
-      }
-    });
-    ctx.clip();
-    lighting.renderOverlay(ctx, G.hurtFlash);
-    ctx.restore();
+    lightLayerCtx.globalCompositeOperation = 'source-over';
+    lightLayerCtx.clearRect(0, 0, VIEW_W, VIEW_H);
+    lighting.renderOverlay(lightLayerCtx, G.hurtFlash);
+    lightLayerCtx.globalCompositeOperation = 'destination-in';
+    lightLayerCtx.drawImage(wallMaskCanvas, 0, 0);
+    lightLayerCtx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(lightLayerCanvas, 0, 0);
 
     // -----------------------------------------------------------------------
     // 6) Crisp Floating Combat Numbers & Pixel Reticle
@@ -1476,7 +1882,6 @@
       }
     }
 
-    // Hurt vignette flash border
     if (G.hurtFlash > 0.02 || (p.alive && p.hp <= 30)) {
       const lowPulse = (p.alive && p.hp <= 30) ? (0.14 + Math.sin(G.time * 7) * 0.08) : 0;
       const a = Math.min(0.45, G.hurtFlash * 0.35 + lowPulse);
@@ -1485,7 +1890,6 @@
       ctx.strokeRect(3, 3, VIEW_W - 6, VIEW_H - 6);
     }
 
-    // Crisp Pixel Aim Reticle during active play
     if (G.mode === 'playing' && p.alive) {
       const mx = Math.round(G.mouseX);
       const my = Math.round(G.mouseY);
@@ -1516,7 +1920,7 @@
     miniCtx.fillStyle = '#090612';
     miniCtx.fillRect(0, 0, mw, mh);
 
-    const cell = 4; // 4px per maze tile -> shows 45x30 tiles around player!
+    const cell = 4;
     const ptx = Math.floor(p.x / TILE);
     const pty = Math.floor(p.y / TILE);
     const halfCols = Math.ceil(mw / (cell * 2)) + 1;
@@ -1548,7 +1952,6 @@
       }
     }
 
-    // Sanctuary Origin subtle cyan dot
     const ox = (mw >> 1) + (5 - ptx) * cell;
     const oy = (mh >> 1) + (5 - pty) * cell;
     if (ox >= 0 && ox < mw && oy >= 0 && oy < mh) {
@@ -1556,7 +1959,6 @@
       miniCtx.fillRect(ox - 1, oy - 1, 3, 3);
     }
 
-    // ONLY show enemies currently in direct live raycast LOS! (Zero radar cheating!)
     for (let i = 0; i < G.enemies.length; i++) {
       const e = G.enemies[i];
       if (e.dead) continue;
@@ -1568,7 +1970,6 @@
       miniCtx.fillRect(Math.round(ex) - 1, Math.round(ey) - 1, 3, 3);
     }
 
-    // Player emerald marker + crisp aim direction tick
     const cx = mw >> 1;
     const cy = mh >> 1;
     miniCtx.fillStyle = '#46e874';
@@ -1587,7 +1988,6 @@
   function renderSidebarIcons() {
     const light = { lx: -0.35, ly: -0.55, lz: 0.76, intensity: 1.15 };
 
-    // 1. Enemy Tank icon
     const ict = el.iconTank.getContext('2d');
     ict.imageSmoothingEnabled = false;
     ict.clearRect(0, 0, 24, 24);
@@ -1601,14 +2001,12 @@
     ict.drawImage(et, -11, -(et.height >> 1));
     ict.restore();
 
-    // 2. TNT Walker icon
     const icn = el.iconTnt.getContext('2d');
     icn.imageSmoothingEnabled = false;
     icn.clearRect(0, 0, 24, 24);
     const tnt = Sprites.getTntWalkerCanvas(1, false, 0, light);
     icn.drawImage(tnt, 0, 0, tnt.width, tnt.height, 1, 0, 22, 24);
 
-    // 3. Stalker Spider icon
     const ics = el.iconSpider.getContext('2d');
     ics.imageSmoothingEnabled = false;
     ics.clearRect(0, 0, 24, 24);
@@ -1622,14 +2020,12 @@
   }
 
   function renderTitleDecals(t) {
-    // Left Plaque: Animated Normal-Mapped Player Tank
     const lc = el.titleDecalLeft;
     const lctx = lc.getContext('2d');
     lctx.imageSmoothingEnabled = false;
     lctx.fillStyle = '#151020';
     lctx.fillRect(0, 0, lc.width, lc.height);
 
-    // Subtle stone grid background
     lctx.fillStyle = '#1d172c';
     for (let y = 0; y < lc.height; y += 16) lctx.fillRect(0, y, lc.width, 1);
     for (let x = 0; x < lc.width; x += 16) lctx.fillRect(x, 0, 1, lc.height);
@@ -1641,7 +2037,6 @@
     const hullC = Sprites.getTankHullCanvas('emerald', tf, lightL, hullA, false);
     const turC = Sprites.getTankTurretCanvas('emerald', lightL, turA, false, false);
 
-    // Cyan vision cone preview radiating from tank turret!
     lctx.save();
     lctx.translate(70, 118);
     lctx.fillStyle = 'rgba(56, 216, 240, 0.14)';
@@ -1661,7 +2056,6 @@
     lctx.restore();
     lctx.restore();
 
-    // Right Plaque: Live Animated Showcase of ALL 3 Hostile Units!
     const rc = el.titleDecalRight;
     const rctx = rc.getContext('2d');
     rctx.imageSmoothingEnabled = false;
@@ -1676,7 +2070,6 @@
     const wf = Math.floor(t * 7) & 3;
     const sf = Math.floor(t * 10) & 1;
 
-    // Slot 1: Enemy Tank
     rctx.save();
     rctx.translate(38, 38);
     rctx.scale(1.85, 1.85);
@@ -1687,7 +2080,6 @@
     rctx.drawImage(eTur, -11, -(eTur.height >> 1));
     rctx.restore();
 
-    // Slot 2: TNT Walker (TNT with animated legs!)
     rctx.save();
     rctx.translate(38, 110);
     rctx.scale(2, 2);
@@ -1695,7 +2087,6 @@
     rctx.drawImage(tntC, -(tntC.width >> 1), -(tntC.height >> 1));
     rctx.restore();
 
-    // Slot 3: Stalker Spider
     rctx.save();
     rctx.translate(38, 180);
     rctx.scale(1.95, 1.95);
@@ -1704,7 +2095,6 @@
     rctx.drawImage(spC, -(spC.width >> 1), -(spC.height >> 1));
     rctx.restore();
 
-    // Crisp unit labels
     rctx.font = 'bold 8px Silkscreen, monospace';
     rctx.textAlign = 'left';
     rctx.fillStyle = '#ff727c';
@@ -1764,7 +2154,6 @@
     G.time += rawDt;
 
     if (G.mode === 'menu') {
-      // Gentle live raycast turret sweep in sanctuary behind title screen!
       const p = G.player;
       p.turretAngle = Math.sin(G.time * 0.55) * 1.8;
       p.hullAngle = Math.cos(G.time * 0.35) * 0.25;
@@ -1792,10 +2181,10 @@
       updatePlayer(rawDt);
       populateNearbyChunks();
       updateEnemies(rawDt);
+      updateProps(rawDt);
       updateBulletsAndPickups(rawDt);
       destruction.update(rawDt);
 
-      // Smooth camera tracking player with slight mouse-look peek (tactile corner peeking!)
       const p = G.player;
       const lookX = ((G.mouseX / VIEW_W) - 0.5) * 34;
       const lookY = ((G.mouseY / VIEW_H) - 0.5) * 26;
@@ -1913,7 +2302,7 @@
   el.btnRetry.addEventListener('click', () => { SFX.uiDeploy(); startNewRun(); });
   el.btnGoMenu.addEventListener('click', () => { SFX.uiClick(); showMenu(); });
 
-  // Expose clean inspection API for automated verification
+  // Clean inspection API
   window.NM.Game = {
     G,
     maze,
@@ -1921,7 +2310,10 @@
     destruction,
     startNewRun,
     createEnemy,
+    createProp,
     detonateTnt,
+    detonateBarrel,
+    damageProp,
   };
 
   // Boot

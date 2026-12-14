@@ -68,6 +68,14 @@ window.NM.Sprites = (() => {
       stops: [[18, 84, 58], [30, 138, 92], [58, 198, 136], [126, 242, 184], [214, 255, 232]],
       outline: [14, 30, 24],
     },
+    crateWood: {
+      stops: [[72, 42, 24], [112, 68, 36], [156, 98, 52], [198, 136, 74], [234, 186, 118]],
+      outline: [28, 16, 18],
+    },
+    ceramic: {
+      stops: [[112, 74, 58], [156, 108, 82], [202, 148, 112], [234, 194, 158], [252, 236, 212]],
+      outline: [32, 18, 22],
+    },
   };
 
   function toLocalLight(light, angle) {
@@ -747,6 +755,207 @@ window.NM.Sprites = (() => {
     });
   }
 
+  // =========================================================================
+  // 5. INTERACTIVE MAP PROPS: TNT BARREL, WOODEN CRATE & CERAMIC URN
+  // =========================================================================
+  function getTntBarrelCanvas(ignitingFlash, light) {
+    const ll = toLocalLight(light, 0);
+    const key = cacheKey('tntBarrel', ignitingFlash ? 'F' : 'N', 0, ll);
+    return cacheGetOrSet(key, () => {
+      const w = 20;
+      const h = 24;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      const bodyRamp = ignitingFlash ? RAMPS.tntFlash : RAMPS.tntRed;
+      const steel = RAMPS.darkSteel;
+      const gold = RAMPS.gold;
+      const cx = 9.5;
+
+      // Cylindrical red hazard drum (x = 4..15, y = 3..20)
+      for (let y = 3; y <= 20; y++) {
+        const isCap = y <= 5;
+        const bulge = (y >= 6 && y <= 18) ? 6.2 : 5.5;
+        for (let x = 3; x <= 16; x++) {
+          const dx = (x - cx) / bulge;
+          if (Math.abs(dx) > 1) continue;
+          // Rounded top & bottom barrel silhouette
+          if (y === 3 && Math.abs(dx) > 0.72) continue;
+          if (y === 20 && Math.abs(dx) > 0.76) continue;
+
+          if (isCap) {
+            // Recessed metallic top lid + brass filler plug
+            const dy = (y - 4.2) / 1.8;
+            const nx = dx * 0.35;
+            const ny = dy * 0.45;
+            const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
+            const isRim = y === 3 || y === 5 || Math.abs(dx) > 0.82;
+            const isPlug = y === 4 && (x === 11 || x === 12);
+            const useRamp = isPlug ? gold : (isRim ? steel : bodyRamp);
+            const v = shadeNormal(nx, ny, nz, isRim ? 1.05 : 0.78, 0.75, ll);
+            const col = pickDitheredRamp(useRamp.stops, v, x, y);
+            setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+            continue;
+          }
+
+          const nx = dx * 0.88;
+          const ny = y === 20 ? 0.55 : 0.05;
+          const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
+
+          // Iron hoops at y = 8 and y = 17
+          if (y === 8 || y === 17) {
+            const v = shadeNormal(nx, ny, nz, 1.08, 0.75, ll);
+            const col = pickDitheredRamp(steel.stops, v, x, y);
+            setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+            continue;
+          }
+
+          // Yellow/amber hazard waist band (y = 11..14) with dark explosive diamond
+          if (y >= 11 && y <= 14) {
+            const isDiamond =
+              (y === 11 && (x === 9 || x === 10)) ||
+              (y === 12 && x >= 8 && x <= 11) ||
+              (y === 13 && x >= 8 && x <= 11) ||
+              (y === 14 && (x === 9 || x === 10));
+            const isCore = (y === 12 || y === 13) && (x === 9 || x === 10);
+            if (isCore) {
+              setPx(data, w, h, x, y, 255, 224, 98, 255);
+            } else if (isDiamond) {
+              setPx(data, w, h, x, y, 30, 14, 22, 255);
+            } else {
+              const v = shadeNormal(nx, ny, nz, 1.04, 0.45, ll);
+              const col = pickDitheredRamp(gold.stops, v, x, y);
+              setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+            }
+            continue;
+          }
+
+          const v = shadeNormal(nx, ny, nz, 1.0, 0.68, ll);
+          const col = pickDitheredRamp(bodyRamp.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+
+      applyOutline(data, w, h, bodyRamp.outline);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
+  function getCrateCanvas(damagedStage, light) {
+    const ll = toLocalLight(light, 0);
+    const key = cacheKey('crate', damagedStage ? 'D' : 'I', 0, ll);
+    return cacheGetOrSet(key, () => {
+      const w = 20;
+      const h = 20;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      const wood = RAMPS.crateWood;
+      const steel = RAMPS.darkSteel;
+      const brass = RAMPS.brass;
+
+      for (let y = 2; y <= 17; y++) {
+        for (let x = 2; x <= 17; x++) {
+          const isOuterFrame = x <= 4 || x >= 15 || y <= 4 || y >= 15;
+          const isCornerBracket =
+            ((x <= 4 || x >= 15) && (y <= 4 || y >= 15));
+          const isDiag = !isOuterFrame && Math.abs((x - 2) - (y - 2)) <= 1;
+
+          let nx = ((x - 9.5) / 8) * 0.35;
+          let ny = ((y - 9.5) / 8) * 0.35;
+          let ao = 1.0;
+
+          if (x === 2) nx = -0.82;
+          else if (x === 17) nx = 0.82;
+          if (y === 2) ny = -0.82;
+          else if (y === 17) ny = 0.82;
+
+          // Recessed inner plank seams
+          if (!isOuterFrame) {
+            ao = isDiag ? 1.06 : 0.84;
+            if (!isDiag && (y === 8 || y === 12)) ao = 0.48;
+            if (x === 5 || x === 14 || y === 5 || y === 14) ao = 0.56;
+          }
+
+          // Corner iron brackets & brass nails
+          if (isCornerBracket) {
+            const isNail = (x === 3 || x === 16) && (y === 3 || y === 16);
+            const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
+            const v = shadeNormal(nx, ny, nz, isNail ? 1.24 : 0.96, 0.7, ll);
+            const col = pickDitheredRamp((isNail ? brass : steel).stops, v, x, y);
+            setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+            continue;
+          }
+
+          const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
+          const v = shadeNormal(nx, ny, nz, ao, 0.32, ll);
+          const col = pickDitheredRamp(wood.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+
+      // Jagged crack splinters when damaged!
+      if (damagedStage) {
+        drawPixelLine(data, w, h, 4, 15, 9, 10, [28, 16, 18], 1);
+        drawPixelLine(data, w, h, 9, 10, 14, 7, [28, 16, 18], 1);
+        drawPixelLine(data, w, h, 9, 10, 11, 14, [28, 16, 18], 1);
+        setPx(data, w, h, 10, 9, 234, 186, 118, 255);
+      }
+
+      applyOutline(data, w, h, wood.outline);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
+  function getPotCanvas(light) {
+    const ll = toLocalLight(light, 0);
+    const key = cacheKey('pot', '0', 0, ll);
+    return cacheGetOrSet(key, () => {
+      const w = 14;
+      const h = 16;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+      const ramp = RAMPS.ceramic;
+      const cx = 6.5;
+
+      // Terracotta amphora urn silhouette
+      const halfWidths = [0, 0, 2.5, 2.0, 2.5, 4.0, 4.8, 5.0, 5.0, 4.8, 4.3, 3.6, 2.8, 2.2, 0, 0];
+      for (let y = 2; y <= 13; y++) {
+        const hw = halfWidths[y];
+        if (hw <= 0) continue;
+        for (let x = 1; x <= 12; x++) {
+          const dx = (x - cx) / hw;
+          if (Math.abs(dx) > 1) continue;
+          const dy = (y - 8) / 5.5;
+          const nx = dx * 0.85;
+          const ny = dy * 0.55;
+          const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
+          let ao = 1.0;
+          if (y === 3) ao = 0.55;
+          if (y === 7 || y === 10) ao = 0.62; // Decorative glaze band
+          const v = shadeNormal(nx, ny, nz, ao, 0.72, ll);
+          const col = pickDitheredRamp(ramp.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+      // Dark interior opening at rim
+      setPx(data, w, h, 6, 2, 26, 16, 22, 255);
+      setPx(data, w, h, 7, 2, 26, 16, 22, 255);
+
+      applyOutline(data, w, h, ramp.outline);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
   return {
     RAMPS,
     toLocalLight,
@@ -757,5 +966,8 @@ window.NM.Sprites = (() => {
     getSpiderCanvas,
     getProjectileCanvas,
     getRepairKitCanvas,
+    getTntBarrelCanvas,
+    getCrateCanvas,
+    getPotCanvas,
   };
 })();
