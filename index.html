@@ -3,38 +3,42 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Nexus Maze — Infinite Raycast Tank Labyrinth</title>
-  <meta name="description" content="Nexus Maze — Infinite procedural pixel-art tank labyrinth in the Nexus Tank style with real-time raycast vision, 4x4 Bayer-dithered lighting, Voronoi destruction, and 3 distinct hostile units." />
+  <title>Nexus Maze — Online Raycast Tank Labyrinth</title>
+  <meta name="description" content="Nexus Maze — Online multiplayer giant prebuilt-room fortress labyrinth in the Nexus Tank style with real-time raycast vision, Tab tactical map, PvP/teaming, destructible props, and 5 hostile units." />
   <meta name="theme-color" content="#141019" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=1" />
+  <link rel="stylesheet" href="css/style.css?v=3" />
 </head>
 <body class="is-menu">
+  <!-- Persistent Bottom-Left Version Tag -->
+  <div id="versionBadge" class="version-badge mono" aria-label="Game Version">v3.0</div>
+
   <div class="app-shell">
-    <!-- Stone & Warm Amber Fortress Sidebar (shown during combat) -->
+    <!-- Stone & Warm Amber Fortress Sidebar (shown during play) -->
     <aside class="sidebar" aria-label="Maze Telemetry HUD">
       <header class="sb-brand">
         <div class="sb-title-row">
           <span class="sb-crystal" aria-hidden="true"></span>
           <div>
             <h1 class="sb-title">Nexus Maze</h1>
-            <div class="sb-sub">Infinite Labyrinth</div>
+            <div id="hudNetStatus" class="sb-sub">Connecting…</div>
           </div>
           <a class="sb-llc-link" href="https://landrcy.github.io/" title="Back to LLC">LLC</a>
         </div>
       </header>
 
-      <!-- Live Raycast-Discovered Radar Minimap -->
-      <section class="sb-panel sb-map-panel">
+      <!-- Live Coordinates, Landmark & Tab Map Toggle -->
+      <section class="sb-panel sb-coords-panel">
         <div class="sb-row">
-          <span class="sb-label">Raycast Radar</span>
-          <span id="hudSector" class="sb-muted mono">SECTOR 0,0</span>
+          <span class="sb-label">Coordinates</span>
+          <strong id="hudCoords" class="sb-gold mono">X: 34  Y: 34</strong>
         </div>
-        <div class="minimap-frame">
-          <canvas id="minimap" width="180" height="120" aria-label="Explored maze minimap"></canvas>
+        <div class="sb-row">
+          <span id="hudRoom" class="sb-room-tag">GRAND SANCTUARY</span>
+          <button id="btnTabMap" type="button" class="btn btn-xs">Map [Tab]</button>
         </div>
       </section>
 
@@ -55,41 +59,53 @@
         </div>
       </section>
 
-      <!-- Depth & Score Telemetry -->
-      <section class="sb-panel">
-        <div class="stat-grid mono">
-          <span>SCORE <b id="hudScore" class="sb-gold">0</b></span>
-          <span>BEST <b id="hudBest">0</b></span>
-          <span>DEPTH <b id="hudDepth">0m</b></span>
-          <span>TILES <b id="hudTiles">0</b></span>
+      <!-- Global Server Online Players & Teaming -->
+      <section class="sb-panel sb-server-panel">
+        <div class="sb-row">
+          <span class="sb-label">Global Server</span>
+          <span id="hudOnlineCount" class="sb-cyan mono">1 online</span>
         </div>
+        <div id="onlineRoster" class="roster-list"></div>
       </section>
 
-      <!-- 3 Hostile Units Kill Counter -->
+      <!-- Score & 5 Hostile Units Ledger -->
       <section class="sb-panel sb-units-panel">
-        <div class="sb-label sb-mb">Hostiles Destroyed</div>
-        <div class="unit-ledger">
-          <div class="unit-row">
-            <canvas id="iconTank" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
-            <span class="unit-name">Enemy Tank</span>
+        <div class="sb-row sb-mb">
+          <span class="sb-label">SCORE <b id="hudScore" class="sb-gold mono">0</b></span>
+          <span class="sb-label">BEST <b id="hudBest" class="mono">0</b></span>
+        </div>
+        <div class="unit-grid">
+          <div class="unit-chip" title="Enemy Tank">
+            <canvas id="iconTank" width="20" height="20" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-lbl">Tank</span>
             <strong id="hudKillsTank" class="unit-count mono">0</strong>
           </div>
-          <div class="unit-row">
-            <canvas id="iconTnt" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
-            <span class="unit-name">TNT Walker</span>
+          <div class="unit-chip" title="Pink Burst Tank">
+            <canvas id="iconPink" width="20" height="20" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-lbl">Pink</span>
+            <strong id="hudKillsPink" class="unit-count mono">0</strong>
+          </div>
+          <div class="unit-chip" title="TNT Walker">
+            <canvas id="iconTnt" width="20" height="20" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-lbl">TNT</span>
             <strong id="hudKillsTnt" class="unit-count mono">0</strong>
           </div>
-          <div class="unit-row">
-            <canvas id="iconSpider" width="24" height="24" class="unit-icon" aria-hidden="true"></canvas>
-            <span class="unit-name">Stalker Spider</span>
+          <div class="unit-chip" title="Stalker Spider">
+            <canvas id="iconSpider" width="20" height="20" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-lbl">Spider</span>
             <strong id="hudKillsSpider" class="unit-count mono">0</strong>
+          </div>
+          <div class="unit-chip unit-chip-wide" title="Swarm Ants">
+            <canvas id="iconAnt" width="20" height="20" class="unit-icon" aria-hidden="true"></canvas>
+            <span class="unit-lbl">Swarm Ants</span>
+            <strong id="hudKillsAnt" class="unit-count mono">0</strong>
           </div>
         </div>
       </section>
 
       <footer class="sb-footer">
         <div class="vol-box">
-          <label for="volumeSlider" class="sb-label">Volume</label>
+          <label for="volumeSlider" class="sb-label">Vol</label>
           <input id="volumeSlider" class="vol-slider" type="range" min="0" max="100" value="85" aria-label="Sound Volume" />
           <span id="volumeVal" class="vol-val mono">85%</span>
         </div>
@@ -98,7 +114,7 @@
           <button id="btnLamp" type="button" class="btn">Dusk [K]</button>
           <button id="btnMute" type="button" class="btn">SFX On [M]</button>
           <button id="btnPause" type="button" class="btn">Pause [P]</button>
-          <button id="btnNewMaze" type="button" class="btn btn-amber">New Seed [R]</button>
+          <button id="btnLeaveServer" type="button" class="btn btn-amber">Menu</button>
         </div>
       </footer>
     </aside>
@@ -108,10 +124,22 @@
       <div class="canvas-frame">
         <canvas id="stage" width="480" height="360" aria-label="Nexus Maze raycast labyrinth viewport"></canvas>
 
+        <!-- Incoming Team Alliance Request Banner -->
+        <div id="teamInviteBanner" class="team-banner" hidden>
+          <span id="teamInviteText">Player wants to team up!</span>
+          <div class="team-banner-btns">
+            <button id="btnTeamAccept" type="button" class="btn btn-primary btn-xs">Accept [Y]</button>
+            <button id="btnTeamDecline" type="button" class="btn btn-xs">Decline [N]</button>
+          </div>
+        </div>
+
+        <!-- Compact Live Server Event / Killfeed -->
+        <div id="killfeed" class="killfeed" aria-live="polite"></div>
+
         <!-- Pause Overlay -->
         <section id="pauseModal" class="overlay" hidden aria-label="Paused">
           <div class="modal-sheet modal-compact">
-            <h2>Paused</h2>
+            <h2>Menu</h2>
             <div class="vol-box vol-box-modal">
               <label for="pauseVolumeSlider" class="sb-label">Volume</label>
               <input id="pauseVolumeSlider" class="vol-slider" type="range" min="0" max="100" value="85" aria-label="Sound Volume" />
@@ -119,25 +147,44 @@
             </div>
             <div class="modal-actions">
               <button id="btnResume" type="button" class="btn btn-primary">Resume [P]</button>
-              <button id="btnPauseRestart" type="button" class="btn btn-amber">New Maze</button>
+              <button id="btnOpenDebug" type="button" class="btn btn-amber">Debug [`]</button>
               <button id="btnPauseMenu" type="button" class="btn">Title Screen</button>
             </div>
           </div>
         </section>
 
-        <!-- Game Over Overlay -->
+        <!-- Debug Console Overlay ([~] / Backquote) -->
+        <section id="debugModal" class="debug-console" hidden aria-label="Debug Console">
+          <div class="dbg-head">
+            <strong class="dbg-title">DEBUG CONSOLE</strong>
+            <span id="dbgStats" class="dbg-stats mono">E:0 P:0</span>
+            <button id="btnCloseDebug" type="button" class="btn btn-xs">Close [`]</button>
+          </div>
+          <div class="dbg-grid">
+            <button id="dbgResetAll" type="button" class="btn btn-danger dbg-span2">RESET ALL (World + Save + Fog + Props)</button>
+            <button id="dbgSpawnTank" type="button" class="btn btn-xs">+ Enemy Tank</button>
+            <button id="dbgSpawnPink" type="button" class="btn btn-xs">+ Pink Burst</button>
+            <button id="dbgSpawnTnt" type="button" class="btn btn-xs">+ TNT Walker</button>
+            <button id="dbgSpawnSpider" type="button" class="btn btn-xs">+ Spider</button>
+            <button id="dbgSpawnAnts" type="button" class="btn btn-xs">+ Ant Swarm (6)</button>
+            <button id="dbgRevealMap" type="button" class="btn btn-xs">Reveal Map: OFF</button>
+            <button id="dbgGodMode" type="button" class="btn btn-xs dbg-span2">God Mode: OFF</button>
+          </div>
+        </section>
+
+        <!-- Respawn / Game Over Overlay -->
         <section id="gameoverModal" class="overlay" hidden aria-label="Tank Destroyed">
           <div class="modal-sheet modal-compact">
-            <div class="go-kicker">Hull Breached</div>
+            <div id="goKicker" class="go-kicker">Hull Breached</div>
             <h2 id="goScore" class="go-wave">Score 0</h2>
             <div class="go-stats mono">
-              <div><span>Depth</span><strong id="goDepth">0m</strong></div>
+              <div><span>Rooms</span><strong id="goRooms">0</strong></div>
               <div><span>Kills</span><strong id="goKills" class="sb-gold">0</strong></div>
               <div><span>Best</span><strong id="goBest" class="sb-cyan">0</strong></div>
             </div>
             <div class="go-breakdown mono" id="goBreakdown"></div>
             <div class="modal-actions">
-              <button id="btnRetry" type="button" class="btn btn-primary">Deploy Again</button>
+              <button id="btnRetry" type="button" class="btn btn-primary">Random Respawn</button>
               <button id="btnGoMenu" type="button" class="btn">Title Screen</button>
             </div>
           </div>
@@ -160,10 +207,10 @@
       <aside class="title-decal-panel left" aria-hidden="true">
         <div class="decal-header mono">ARMORED UNIT // MK-IV</div>
         <canvas id="titleDecalLeft" width="140" height="220"></canvas>
-        <div class="decal-footer mono">RAYCAST OPTICS</div>
+        <div class="decal-footer mono">ONLINE GLOBAL SERVER</div>
       </aside>
 
-      <!-- Center Official Emblem & Command Menu -->
+      <!-- Center Official Emblem, Callsign Input & Join Server -->
       <div class="title-center">
         <div class="title-crest-bars" aria-hidden="true">
           <span class="crest-line"></span>
@@ -173,7 +220,7 @@
 
         <h1 class="title-hero">
           <span class="hero-main">NEXUS MAZE</span>
-          <span class="hero-sub">INFINITE LABYRINTH</span>
+          <span class="hero-sub">GIANT LABYRINTH</span>
         </h1>
 
         <div class="title-crest-bars bottom" aria-hidden="true">
@@ -186,38 +233,45 @@
           <div class="title-stats mono">
             <span id="titleBestScore">Best Score 0</span>
             <span class="dot">·</span>
-            <span id="titleBestDepth" class="sb-gold">Deepest 0m</span>
+            <span class="sb-cyan">1 Shared Server · PvP or Team</span>
           </div>
         </div>
 
         <div class="title-command-stack">
-          <button id="btnPlay" type="button" class="btn btn-primary btn-deploy">Deploy Into Maze</button>
+          <label class="callsign-field">
+            <span class="callsign-lbl mono">CALLSIGN</span>
+            <input id="inputCallsign" class="callsign-input mono" type="text" maxlength="14" placeholder="Enter your name…" autocomplete="off" spellcheck="false" />
+          </label>
+          <button id="btnPlay" type="button" class="btn btn-primary btn-deploy">Join Server</button>
           <div class="title-controls-hint mono">
             <span>WASD Move</span>
             <span class="dot">·</span>
-            <span>Mouse Aim &amp; Fire</span>
+            <span>Mouse Aim/Fire</span>
             <span class="dot">·</span>
             <span>Shift Dash</span>
+            <span class="dot">·</span>
+            <span>Tab Map</span>
           </div>
           <a class="title-llc-pill" href="https://landrcy.github.io/">← Back to LLC Hub</a>
         </div>
       </div>
 
-      <!-- Right Live Animated Showcase of All 3 Hostile Units -->
+      <!-- Right Live Animated Showcase of All 5 Hostile Units -->
       <aside class="title-decal-panel right" aria-hidden="true">
-        <div class="decal-header mono">HOSTILE INTEL // 3 UNITS</div>
+        <div class="decal-header mono">HOSTILE INTEL // 5 UNITS</div>
         <canvas id="titleDecalRight" width="140" height="220"></canvas>
-        <div class="decal-footer mono">TANK · TNT · SPIDER</div>
+        <div class="decal-footer mono">5 HOSTILE UNIT CLASSES</div>
       </aside>
     </div>
   </section>
 
-  <script src="js/sfx.js?v=2"></script>
-  <script src="js/sprites.js?v=2"></script>
-  <script src="js/maze.js?v=2"></script>
-  <script src="js/vision.js?v=2"></script>
-  <script src="js/lighting.js?v=2"></script>
-  <script src="js/destruction.js?v=2"></script>
-  <script src="js/game.js?v=2"></script>
+  <script src="js/sfx.js?v=3"></script>
+  <script src="js/sprites.js?v=3"></script>
+  <script src="js/maze.js?v=3"></script>
+  <script src="js/vision.js?v=3"></script>
+  <script src="js/lighting.js?v=3"></script>
+  <script src="js/destruction.js?v=3"></script>
+  <script src="js/net.js?v=3"></script>
+  <script src="js/game.js?v=3"></script>
 </body>
 </html>

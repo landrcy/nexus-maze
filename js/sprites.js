@@ -76,6 +76,22 @@ window.NM.Sprites = (() => {
       stops: [[112, 74, 58], [156, 108, 82], [202, 148, 112], [234, 194, 158], [252, 236, 212]],
       outline: [32, 18, 22],
     },
+    pinkTank: {
+      stops: [[102, 22, 66], [168, 40, 108], [232, 74, 152], [255, 138, 198], [255, 222, 242]],
+      outline: [42, 12, 32],
+    },
+    antRed: {
+      stops: [[54, 14, 16], [96, 26, 22], [148, 42, 28], [204, 78, 44], [252, 152, 104]],
+      outline: [22, 8, 12],
+    },
+    allyCyan: {
+      stops: [[18, 66, 98], [28, 118, 164], [52, 188, 226], [124, 234, 254], [222, 252, 255]],
+      outline: [14, 28, 44],
+    },
+    rivalAmber: {
+      stops: [[108, 46, 16], [166, 76, 24], [224, 122, 38], [252, 178, 82], [255, 232, 168]],
+      outline: [36, 16, 14],
+    },
   };
 
   function toLocalLight(light, angle) {
@@ -693,28 +709,227 @@ window.NM.Sprites = (() => {
   }
 
   // =========================================================================
-  // 4. PROJECTILES & REPAIR KIT PICKUP
+  // 4. UNIT 4: SMALL PINK STRAFING BURST TANK (20x18 agile hull + burst turret)
   // =========================================================================
-  function getProjectileCanvas(isEnemy = false) {
-    const key = isEnemy ? 'proj_enemy' : 'proj_player';
+  function getPinkTankHullCanvas(treadFrame, light, angle) {
+    const ll = toLocalLight(light, angle);
+    const key = cacheKey('pinkHull', '0', treadFrame & 3, ll);
     return cacheGetOrSet(key, () => {
-      const w = 12;
-      const h = 8;
+      const w = 20;
+      const h = 18;
       const c = makeCanvas(w, h);
       const ctx = c.getContext('2d');
       const img = ctx.createImageData(w, h);
       const data = img.data;
 
-      const core = isEnemy ? [255, 232, 180] : [238, 254, 255];
-      const mid = isEnemy ? [255, 92, 58] : [76, 224, 255];
-      const tail = isEnemy ? [184, 34, 42] : [28, 124, 178];
-      const out = isEnemy ? [48, 14, 20] : [16, 30, 52];
+      const ramp = RAMPS.pinkTank;
+      const steel = RAMPS.darkSteel;
 
-      // Elongated glowing shell
-      for (let x = 2; x <= 9; x++) {
-        for (let y = 2; y <= 5; y++) {
-          if ((x === 2 || x === 9) && (y === 2 || y === 5)) continue;
-          const col = (x >= 6 && y >= 3 && y <= 4) ? core : (x >= 4 ? mid : tail);
+      // Sleek compact side treads
+      for (let x = 2; x <= w - 3; x++) {
+        for (const ty0 of [1, h - 4]) {
+          for (let y = ty0; y <= ty0 + 2; y++) {
+            const cleat = ((x + treadFrame) & 3) === 0;
+            const ny = ty0 === 1 ? -0.55 : 0.55;
+            const v = shadeNormal(0, ny, 0.83, cleat ? 0.54 : 1.04, 0.25, ll);
+            const col = pickDitheredRamp(steel.stops, v, x, y);
+            setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+          }
+        }
+      }
+
+      // Sleek beveled rose-pink chassis (x=3..16, y=4..13)
+      for (let y = 4; y <= 13; y++) {
+        for (let x = 3; x <= 16; x++) {
+          let nx = ((x - 9.5) / 6.5) * 0.45;
+          let ny = ((y - 8.5) / 4.5) * 0.45;
+          let ao = 1.0;
+          if (x === 3) nx = -0.84;
+          else if (x === 16) nx = 0.84;
+          if (y === 4) ny = -0.84;
+          else if (y === 13) ny = 0.84;
+
+          // Crisp white racing chevron on front nose
+          if ((x === 14 && (y === 7 || y === 10)) || (x === 15 && (y === 8 || y === 9))) {
+            setPx(data, w, h, x, y, 255, 238, 248, 255);
+            continue;
+          }
+          // Rear neon-pink thruster vents
+          if (x === 4 && (y === 6 || y === 11)) {
+            setPx(data, w, h, x, y, 255, 168, 218, 255);
+            continue;
+          }
+
+          const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
+          const v = shadeNormal(nx, ny, nz, ao, 0.68, ll);
+          const col = pickDitheredRamp(ramp.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+
+      applyOutline(data, w, h, ramp.outline);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
+  function getPinkTankTurretCanvas(light, angle, bursting = false) {
+    const ll = toLocalLight(light, angle);
+    const key = cacheKey('pinkTurret', bursting ? 'B' : 'N', 0, ll);
+    return cacheGetOrSet(key, () => {
+      const w = 26;
+      const h = 16;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      const ramp = RAMPS.pinkTank;
+      const steel = RAMPS.steel;
+      const cx = 8;
+      const cy = 8;
+
+      // Rapid-burst narrow plasma barrel (x = cx+3 .. cx+13)
+      for (let x = cx + 3; x <= cx + 13; x++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const y = cy + dy;
+          const ny = dy * 0.6;
+          const v = shadeNormal(0.15, ny, 0.78, bursting && x > cx + 7 ? 1.35 : 1.02, 0.8, ll);
+          const useRamp = (bursting && dy === 0 && x >= cx + 6) ? ramp : steel;
+          const col = pickDitheredRamp(useRamp.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+      // Glowing muzzle tips
+      setPx(data, w, h, cx + 14, cy, bursting ? 255 : 255, bursting ? 240 : 148, bursting ? 250 : 210, 255);
+
+      // Sleek rounded pink cupola (r = 4.6)
+      for (let y = cy - 5; y <= cy + 5; y++) {
+        for (let x = cx - 5; x <= cx + 5; x++) {
+          const dx = (x - cx) / 4.6;
+          const dy = (y - cy) / 4.6;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 1) continue;
+          const nz = Math.sqrt(Math.max(0.08, 1 - d2));
+          const v = shadeNormal(dx, dy, nz, 1.04, 0.88, ll);
+          const col = pickDitheredRamp(ramp.stops, v, x, y);
+          setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+        }
+      }
+      // Bright optic dot
+      setPx(data, w, h, cx + 2, cy, 255, 244, 252, 255);
+
+      applyOutline(data, w, h, ramp.outline);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
+  // =========================================================================
+  // 5. UNIT 5: SWARM ANT (Small 16x14 3-Segment Soldier Ant w/ 6 Skitter Legs)
+  // =========================================================================
+  function getAntCanvas(walkFrame, light, angle) {
+    const ll = toLocalLight(light, angle);
+    const wf = walkFrame & 3;
+    const key = cacheKey('ant', '0', wf, ll);
+    return cacheGetOrSet(key, () => {
+      const w = 18;
+      const h = 16;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      const ramp = RAMPS.antRed;
+      const cx = 9;
+      const cy = 8;
+      const swing = wf === 0 ? -1 : wf === 1 ? 0 : wf === 2 ? 1 : 0;
+
+      // 6 tripod-gait articulated tiny legs (3 per side)
+      const legCol = pickDitheredRamp(ramp.stops, 0.45 * ll.intensity, 2, 2);
+      const legs = [
+        [1, 3, 5, 1],
+        [0, 0, 6, -1],
+        [-2, -4, 5, 1],
+      ];
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < legs.length; i++) {
+          const [ax, fx, fy, ph] = legs[i];
+          const off = swing * ph * side;
+          drawPixelLine(data, w, h, cx + ax, cy + side, cx + fx + off, cy + side * fy, legCol, 1);
+        }
+      }
+
+      // Twitching bent front antennae + mandibles (+X)
+      const antWag = (wf & 1) ? 1 : 0;
+      setPx(data, w, h, cx + 5, cy - 2 - antWag, 168, 56, 38, 255);
+      setPx(data, w, h, cx + 7, cy - 3 - antWag, 214, 92, 58, 255);
+      setPx(data, w, h, cx + 5, cy + 2 + antWag, 168, 56, 38, 255);
+      setPx(data, w, h, cx + 7, cy + 3 + antWag, 214, 92, 58, 255);
+      setPx(data, w, h, cx + 5, cy - 1, 255, 186, 134, 255);
+      setPx(data, w, h, cx + 5, cy + 1, 255, 186, 134, 255);
+
+      // 3 distinct normal-mapped ant segments: Abdomen (cx-4), Thorax (cx), Head (cx+3)
+      const drawSeg = (sx, sy, rx, ry) => {
+        for (let y = Math.floor(sy - ry); y <= Math.ceil(sy + ry); y++) {
+          for (let x = Math.floor(sx - rx); x <= Math.ceil(sx + rx); x++) {
+            const dx = (x - sx) / rx;
+            const dy = (y - sy) / ry;
+            const d2 = dx * dx + dy * dy;
+            if (d2 > 1) continue;
+            const nz = Math.sqrt(Math.max(0.08, 1 - d2));
+            const v = shadeNormal(dx, dy, nz, 1.04, 0.85, ll);
+            const col = pickDitheredRamp(ramp.stops, v, x, y);
+            setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+          }
+        }
+      };
+
+      drawSeg(cx - 4, cy, 3.1, 2.5); // Gaster abdomen
+      drawSeg(cx - 0.5, cy, 1.8, 1.5); // Narrow thorax
+      drawSeg(cx + 3, cy, 2.1, 2.0); // Soldier head
+
+      applyOutline(data, w, h, ramp.outline);
+      // Tiny glowing amber eyes
+      setPx(data, w, h, cx + 4, cy - 1, 255, 224, 112, 255);
+      setPx(data, w, h, cx + 4, cy + 1, 255, 224, 112, 255);
+
+      ctx.putImageData(img, 0, 0);
+      return c;
+    });
+  }
+
+  // =========================================================================
+  // 6. PROJECTILES & REPAIR KIT PICKUP
+  // =========================================================================
+  function getProjectileCanvas(kind = 'player') {
+    const mode = typeof kind === 'boolean' ? (kind ? 'enemy' : 'player') : kind;
+    const key = `proj_${mode}`;
+    return cacheGetOrSet(key, () => {
+      const w = mode === 'pink' ? 10 : 12;
+      const h = mode === 'pink' ? 7 : 8;
+      const c = makeCanvas(w, h);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+
+      let core, mid, tail, out;
+      if (mode === 'enemy') {
+        core = [255, 232, 180]; mid = [255, 92, 58]; tail = [184, 34, 42]; out = [48, 14, 20];
+      } else if (mode === 'pink') {
+        core = [255, 242, 252]; mid = [255, 102, 188]; tail = [186, 36, 118]; out = [46, 12, 34];
+      } else if (mode === 'rival') {
+        core = [255, 246, 204]; mid = [255, 178, 62]; tail = [196, 98, 26]; out = [44, 20, 14];
+      } else {
+        core = [238, 254, 255]; mid = [76, 224, 255]; tail = [28, 124, 178]; out = [16, 30, 52];
+      }
+
+      const x1 = w - 3;
+      const y1 = h - 3;
+      for (let x = 2; x <= x1; x++) {
+        for (let y = 2; y <= y1; y++) {
+          if ((x === 2 || x === x1) && (y === 2 || y === y1)) continue;
+          const col = (x >= x1 - 3 && y >= 3 && y <= y1 - 1) ? core : (x >= 4 ? mid : tail);
           setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
         }
       }
@@ -756,13 +971,13 @@ window.NM.Sprites = (() => {
   }
 
   // =========================================================================
-  // 5. INTERACTIVE MAP PROPS: TNT BARREL, WOODEN CRATE & CERAMIC URN
+  // 7. UPGRADED INTERACTIVE PROPS: TNT BARREL, 3-STAGE CRATE & GLAZED URN
   // =========================================================================
   function getTntBarrelCanvas(ignitingFlash, light) {
     const ll = toLocalLight(light, 0);
-    const key = cacheKey('tntBarrel', ignitingFlash ? 'F' : 'N', 0, ll);
+    const key = cacheKey('tntBarrel2', ignitingFlash ? 'F' : 'N', 0, ll);
     return cacheGetOrSet(key, () => {
-      const w = 20;
+      const w = 22;
       const h = 24;
       const c = makeCanvas(w, h);
       const ctx = c.getContext('2d');
@@ -772,67 +987,68 @@ window.NM.Sprites = (() => {
       const bodyRamp = ignitingFlash ? RAMPS.tntFlash : RAMPS.tntRed;
       const steel = RAMPS.darkSteel;
       const gold = RAMPS.gold;
-      const cx = 9.5;
+      const cx = 10.5;
 
-      // Cylindrical red hazard drum (x = 4..15, y = 3..20)
       for (let y = 3; y <= 20; y++) {
         const isCap = y <= 5;
-        const bulge = (y >= 6 && y <= 18) ? 6.2 : 5.5;
-        for (let x = 3; x <= 16; x++) {
+        const bulge = (y >= 6 && y <= 18) ? 6.6 : 5.8;
+        for (let x = 3; x <= 18; x++) {
           const dx = (x - cx) / bulge;
           if (Math.abs(dx) > 1) continue;
-          // Rounded top & bottom barrel silhouette
           if (y === 3 && Math.abs(dx) > 0.72) continue;
-          if (y === 20 && Math.abs(dx) > 0.76) continue;
+          if (y === 20 && Math.abs(dx) > 0.78) continue;
 
           if (isCap) {
-            // Recessed metallic top lid + brass filler plug
             const dy = (y - 4.2) / 1.8;
             const nx = dx * 0.35;
             const ny = dy * 0.45;
             const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
             const isRim = y === 3 || y === 5 || Math.abs(dx) > 0.82;
-            const isPlug = y === 4 && (x === 11 || x === 12);
+            const isPlug = y === 4 && (x === 12 || x === 13);
             const useRamp = isPlug ? gold : (isRim ? steel : bodyRamp);
-            const v = shadeNormal(nx, ny, nz, isRim ? 1.05 : 0.78, 0.75, ll);
+            const v = shadeNormal(nx, ny, nz, isRim ? 1.08 : 0.76, 0.8, ll);
             const col = pickDitheredRamp(useRamp.stops, v, x, y);
             setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
             continue;
           }
 
           const nx = dx * 0.88;
-          const ny = y === 20 ? 0.55 : 0.05;
+          const ny = y === 20 ? 0.55 : 0.04;
           const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
 
-          // Iron hoops at y = 8 and y = 17
+          // Ribbed iron reinforcement hoops
           if (y === 8 || y === 17) {
-            const v = shadeNormal(nx, ny, nz, 1.08, 0.75, ll);
+            const v = shadeNormal(nx, ny, nz, 1.12, 0.82, ll);
             const col = pickDitheredRamp(steel.stops, v, x, y);
             setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
             continue;
           }
 
-          // Yellow/amber hazard waist band (y = 11..14) with dark explosive diamond
-          if (y >= 11 && y <= 14) {
+          // Bold yellow/black hazard chevron band (y = 10..15) with crisp flame diamond!
+          if (y >= 10 && y <= 15) {
+            if (y === 10 || y === 15) {
+              const stripe = ((x + y) & 2) === 0;
+              const col = stripe ? [28, 14, 22] : pickDitheredRamp(gold.stops, 0.85, x, y);
+              setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
+              continue;
+            }
             const isDiamond =
-              (y === 11 && (x === 9 || x === 10)) ||
-              (y === 12 && x >= 8 && x <= 11) ||
-              (y === 13 && x >= 8 && x <= 11) ||
-              (y === 14 && (x === 9 || x === 10));
-            const isCore = (y === 12 || y === 13) && (x === 9 || x === 10);
-            if (isCore) {
-              setPx(data, w, h, x, y, 255, 224, 98, 255);
-            } else if (isDiamond) {
-              setPx(data, w, h, x, y, 30, 14, 22, 255);
-            } else {
-              const v = shadeNormal(nx, ny, nz, 1.04, 0.45, ll);
+              (y === 11 && (x === 10 || x === 11)) ||
+              (y === 12 && x >= 9 && x <= 12) ||
+              (y === 13 && x >= 9 && x <= 12) ||
+              (y === 14 && (x === 10 || x === 11));
+            const isCore = (y === 12 || y === 13) && (x === 10 || x === 11);
+            if (isCore) setPx(data, w, h, x, y, 255, 240, 124, 255);
+            else if (isDiamond) setPx(data, w, h, x, y, 26, 12, 20, 255);
+            else {
+              const v = shadeNormal(nx, ny, nz, 1.06, 0.5, ll);
               const col = pickDitheredRamp(gold.stops, v, x, y);
               setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
             }
             continue;
           }
 
-          const v = shadeNormal(nx, ny, nz, 1.0, 0.68, ll);
+          const v = shadeNormal(nx, ny, nz, 1.0, 0.72, ll);
           const col = pickDitheredRamp(bodyRamp.stops, v, x, y);
           setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
         }
@@ -846,10 +1062,11 @@ window.NM.Sprites = (() => {
 
   function getCrateCanvas(damagedStage, light) {
     const ll = toLocalLight(light, 0);
-    const key = cacheKey('crate', damagedStage ? 'D' : 'I', 0, ll);
+    const st = Math.max(0, Math.min(2, damagedStage | 0));
+    const key = cacheKey('crate2', String(st), 0, ll);
     return cacheGetOrSet(key, () => {
-      const w = 20;
-      const h = 20;
+      const w = 22;
+      const h = 22;
       const c = makeCanvas(w, h);
       const ctx = c.getContext('2d');
       const img = ctx.createImageData(w, h);
@@ -859,52 +1076,54 @@ window.NM.Sprites = (() => {
       const steel = RAMPS.darkSteel;
       const brass = RAMPS.brass;
 
-      for (let y = 2; y <= 17; y++) {
-        for (let x = 2; x <= 17; x++) {
-          const isOuterFrame = x <= 4 || x >= 15 || y <= 4 || y >= 15;
-          const isCornerBracket =
-            ((x <= 4 || x >= 15) && (y <= 4 || y >= 15));
+      for (let y = 2; y <= 19; y++) {
+        for (let x = 2; x <= 19; x++) {
+          const isOuterFrame = x <= 4 || x >= 17 || y <= 4 || y >= 17;
+          const isCornerBracket = (x <= 4 || x >= 17) && (y <= 4 || y >= 17);
           const isDiag = !isOuterFrame && Math.abs((x - 2) - (y - 2)) <= 1;
 
-          let nx = ((x - 9.5) / 8) * 0.35;
-          let ny = ((y - 9.5) / 8) * 0.35;
+          let nx = ((x - 10.5) / 8.5) * 0.35;
+          let ny = ((y - 10.5) / 8.5) * 0.35;
           let ao = 1.0;
 
           if (x === 2) nx = -0.82;
-          else if (x === 17) nx = 0.82;
+          else if (x === 19) nx = 0.82;
           if (y === 2) ny = -0.82;
-          else if (y === 17) ny = 0.82;
+          else if (y === 19) ny = 0.82;
 
-          // Recessed inner plank seams
+          // Subtle horizontal wood grain + inner plank seams
           if (!isOuterFrame) {
-            ao = isDiag ? 1.06 : 0.84;
-            if (!isDiag && (y === 8 || y === 12)) ao = 0.48;
-            if (x === 5 || x === 14 || y === 5 || y === 14) ao = 0.56;
+            const grain = (((x * 3 + y * 5) & 7) === 0) ? 0.92 : 1.0;
+            ao = (isDiag ? 1.08 : 0.86) * grain;
+            if (!isDiag && (y === 8 || y === 12 || y === 15)) ao = 0.46;
+            if (x === 5 || x === 16 || y === 5 || y === 16) ao = 0.54;
           }
 
-          // Corner iron brackets & brass nails
           if (isCornerBracket) {
-            const isNail = (x === 3 || x === 16) && (y === 3 || y === 16);
+            const isNail = (x === 3 || x === 18) && (y === 3 || y === 18);
             const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
-            const v = shadeNormal(nx, ny, nz, isNail ? 1.24 : 0.96, 0.7, ll);
+            const v = shadeNormal(nx, ny, nz, isNail ? 1.26 : 0.96, 0.72, ll);
             const col = pickDitheredRamp((isNail ? brass : steel).stops, v, x, y);
             setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
             continue;
           }
 
           const nz = Math.sqrt(Math.max(0.15, 1 - nx * nx - ny * ny));
-          const v = shadeNormal(nx, ny, nz, ao, 0.32, ll);
+          const v = shadeNormal(nx, ny, nz, ao, 0.34, ll);
           const col = pickDitheredRamp(wood.stops, v, x, y);
           setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
         }
       }
 
-      // Jagged crack splinters when damaged!
-      if (damagedStage) {
-        drawPixelLine(data, w, h, 4, 15, 9, 10, [28, 16, 18], 1);
-        drawPixelLine(data, w, h, 9, 10, 14, 7, [28, 16, 18], 1);
-        drawPixelLine(data, w, h, 9, 10, 11, 14, [28, 16, 18], 1);
-        setPx(data, w, h, 10, 9, 234, 186, 118, 255);
+      if (st >= 1) {
+        drawPixelLine(data, w, h, 4, 16, 10, 10, [26, 14, 16], 1);
+        drawPixelLine(data, w, h, 10, 10, 16, 7, [26, 14, 16], 1);
+        setPx(data, w, h, 11, 9, 234, 186, 118, 255);
+      }
+      if (st >= 2) {
+        drawPixelLine(data, w, h, 6, 5, 11, 11, [26, 14, 16], 1);
+        drawPixelLine(data, w, h, 10, 11, 14, 17, [26, 14, 16], 1);
+        setPx(data, w, h, 9, 12, 246, 206, 142, 255);
       }
 
       applyOutline(data, w, h, wood.outline);
@@ -915,40 +1134,42 @@ window.NM.Sprites = (() => {
 
   function getPotCanvas(light) {
     const ll = toLocalLight(light, 0);
-    const key = cacheKey('pot', '0', 0, ll);
+    const key = cacheKey('pot2', '0', 0, ll);
     return cacheGetOrSet(key, () => {
-      const w = 14;
-      const h = 16;
+      const w = 16;
+      const h = 18;
       const c = makeCanvas(w, h);
       const ctx = c.getContext('2d');
       const img = ctx.createImageData(w, h);
       const data = img.data;
       const ramp = RAMPS.ceramic;
-      const cx = 6.5;
+      const cyan = RAMPS.nexusCyan;
+      const gold = RAMPS.gold;
+      const cx = 7.5;
 
-      // Terracotta amphora urn silhouette
-      const halfWidths = [0, 0, 2.5, 2.0, 2.5, 4.0, 4.8, 5.0, 5.0, 4.8, 4.3, 3.6, 2.8, 2.2, 0, 0];
-      for (let y = 2; y <= 13; y++) {
+      const halfWidths = [0, 0, 2.8, 2.2, 2.6, 4.4, 5.4, 5.8, 5.8, 5.5, 5.0, 4.3, 3.6, 2.9, 2.4, 0, 0, 0];
+      for (let y = 2; y <= 14; y++) {
         const hw = halfWidths[y];
         if (hw <= 0) continue;
-        for (let x = 1; x <= 12; x++) {
+        for (let x = 1; x <= 14; x++) {
           const dx = (x - cx) / hw;
           if (Math.abs(dx) > 1) continue;
-          const dy = (y - 8) / 5.5;
+          const dy = (y - 8.5) / 6.0;
           const nx = dx * 0.85;
           const ny = dy * 0.55;
           const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
+          let useRamp = ramp;
           let ao = 1.0;
-          if (y === 3) ao = 0.55;
-          if (y === 7 || y === 10) ao = 0.62; // Decorative glaze band
-          const v = shadeNormal(nx, ny, nz, ao, 0.72, ll);
-          const col = pickDitheredRamp(ramp.stops, v, x, y);
+          if (y === 3) ao = 0.58;
+          else if (y === 7 || y === 11) useRamp = gold;
+          else if (y === 8 || y === 9) useRamp = cyan;
+          const v = shadeNormal(nx, ny, nz, ao, 0.78, ll);
+          const col = pickDitheredRamp(useRamp.stops, v, x, y);
           setPx(data, w, h, x, y, col[0], col[1], col[2], 255);
         }
       }
-      // Dark interior opening at rim
-      setPx(data, w, h, 6, 2, 26, 16, 22, 255);
       setPx(data, w, h, 7, 2, 26, 16, 22, 255);
+      setPx(data, w, h, 8, 2, 26, 16, 22, 255);
 
       applyOutline(data, w, h, ramp.outline);
       ctx.putImageData(img, 0, 0);
@@ -962,8 +1183,11 @@ window.NM.Sprites = (() => {
     pickDitheredRamp,
     getTankHullCanvas,
     getTankTurretCanvas,
+    getPinkTankHullCanvas,
+    getPinkTankTurretCanvas,
     getTntWalkerCanvas,
     getSpiderCanvas,
+    getAntCanvas,
     getProjectileCanvas,
     getRepairKitCanvas,
     getTntBarrelCanvas,
